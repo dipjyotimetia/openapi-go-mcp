@@ -13,9 +13,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -36,7 +38,8 @@ import (
 //
 // Stringification rules:
 //   - string → as-is.
-//   - bool / number → fmt.Sprint (e.g. true → "true", 3.14 → "3.14").
+//   - bool / number → JSON-style text (e.g. true → "true", 3.14 → "3.14",
+//     10000000 → "10000000"; never exponent notation for whole numbers).
 //   - []any → comma-joined ("a,b,c"). Matches OpenAPI's default `form`
 //     style with explode=false for query, `simple` for path/header.
 //   - object → JSON-encoded. Covers the rare deepObject case and lets
@@ -481,9 +484,25 @@ func stringifyParam(v any) (string, error) {
 			return "true", nil
 		}
 		return "false", nil
-	case float64, float32, int, int64, int32, uint, uint64, uint32:
-		return fmt.Sprint(x), nil
+	case float64:
+		return formatFloatParam(x, 64)
+	case float32:
+		return formatFloatParam(float64(x), 32)
+	case int:
+		return strconv.FormatInt(int64(x), 10), nil
+	case int64:
+		return strconv.FormatInt(x, 10), nil
+	case int32:
+		return strconv.FormatInt(int64(x), 10), nil
+	case uint:
+		return strconv.FormatUint(uint64(x), 10), nil
+	case uint64:
+		return strconv.FormatUint(x, 10), nil
+	case uint32:
+		return strconv.FormatUint(uint64(x), 10), nil
 	case json.Number:
+		// Arguments decoded with json.Decoder.UseNumber keep the literal the
+		// client sent, so large integers survive without float64 rounding.
 		return x.String(), nil
 	case []any:
 		parts := make([]string, 0, len(x))
@@ -511,6 +530,32 @@ func stringifyParam(v any) (string, error) {
 		}
 		return string(buf), nil
 	}
+}
+
+// maxExactFloatInt is 2^53, the largest magnitude below which every integer
+// is exactly representable as a float64.
+const maxExactFloatInt = 1 << 53
+
+// formatFloatParam renders a float the way a JSON client would have written
+// it: whole numbers in plain decimal (10000000, not fmt.Sprint's "1e+07"),
+// everything else in encoding/json's shortest round-trip form. NaN and ±Inf
+// have no JSON representation and are rejected.
+func formatFloatParam(f float64, bitSize int) (string, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return "", fmt.Errorf("unsupported number %v", f)
+	}
+	if f == math.Trunc(f) && math.Abs(f) <= maxExactFloatInt {
+		return strconv.FormatFloat(f, 'f', -1, bitSize), nil
+	}
+	var v any = f
+	if bitSize == 32 {
+		v = float32(f)
+	}
+	buf, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(buf), nil
 }
 
 // BuildProxyURL constructs the outgoing request URL by concatenating the
