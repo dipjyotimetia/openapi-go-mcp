@@ -11,6 +11,9 @@ package runtime
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +51,59 @@ func TestCompileInputValidator_InvalidSchemaReportsErr(t *testing.T) {
 	}
 	if CompileInputValidator(json.RawMessage(`{"type": "object"}`)).Err() != nil {
 		t.Error("Err() non-nil for a valid schema")
+	}
+}
+
+func TestCompileInputValidator_ErrorsDoNotLeakWorkingDirectory(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator := CompileInputValidator(json.RawMessage(`{"type":"object","required":["a"]}`))
+	verr := validator.Validate(map[string]any{})
+	if verr == nil {
+		t.Fatal("expected validation error")
+	}
+	if strings.Contains(verr.Error(), cwd) || strings.Contains(verr.Error(), "file://") {
+		t.Errorf("validation error leaks the working directory: %v", verr)
+	}
+}
+
+func TestCompileInputValidator_RefusesExternalRefs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ext.json")
+	if err := os.WriteFile(path, []byte(`{"type":"string"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"file://" + filepath.ToSlash(path), "https://example.invalid/ext.json"} {
+		schema := `{"type":"object","properties":{"a":{"$ref":"` + ref + `"}}}`
+		if CompileInputValidator(json.RawMessage(schema)).Err() == nil {
+			t.Errorf("$ref %q compiled; external references must be refused", ref)
+		}
+	}
+}
+
+func TestInputValidator_AdvertisedSchema(t *testing.T) {
+	cases := map[string]string{
+		`{"type":"object","properties":{}}`: `{"type":"object","properties":{}}`,
+		`{"properties":{"a":{}}}`:           `{"properties":{"a":{}},"type":"object"}`,
+		``:                                  `{"type":"object"}`,
+		`{"type":`:                          `{"type":"object"}`,
+		`{"type":"array"}`:                  `{"type":"object"}`,
+		`{"type":7}`:                        `{"type":"object"}`,
+	}
+	for in, want := range cases {
+		if got := string(CompileInputValidator(json.RawMessage(in)).AdvertisedSchema()); got != want {
+			t.Errorf("AdvertisedSchema(%q) = %s, want %s", in, got, want)
+		}
+	}
+	if AdvertisedOutputSchema(json.RawMessage(`{"type":`)) != nil {
+		t.Error("malformed output schema must be dropped")
+	}
+	if AdvertisedOutputSchema(nil) != nil {
+		t.Error("empty output schema must stay nil")
+	}
+	if got := string(AdvertisedOutputSchema(json.RawMessage(`{"type":"object"}`))); got != `{"type":"object"}` {
+		t.Errorf("valid output schema altered: %s", got)
 	}
 }

@@ -41,10 +41,13 @@ func NewServer(name, version string, opts ...mcpserver.ServerOption) (*mcpserver
 func (a *adapter) AddTool(tool runtime.Tool, handler runtime.ToolHandler) {
 	validator := runtime.CompileInputValidator(tool.RawInputSchema)
 	mcpTool := mcp.Tool{
-		Name:            tool.Name,
-		Description:     tool.Description,
-		RawInputSchema:  tool.RawInputSchema,
-		RawOutputSchema: tool.RawOutputSchema,
+		Name:        tool.Name,
+		Description: tool.Description,
+		// See runtime.InputValidator.AdvertisedSchema: unusable schemas are
+		// published as {"type":"object"} (keeping tools/list serialisable)
+		// and every call fails with invalid_input_schema, as with gosdk.
+		RawInputSchema:  validator.AdvertisedSchema(),
+		RawOutputSchema: runtime.AdvertisedOutputSchema(tool.RawOutputSchema),
 	}
 	if ann := tool.Annotations; ann != nil {
 		converted := mcp.ToolAnnotation{
@@ -90,7 +93,9 @@ func callTool(ctx context.Context, validator *runtime.InputValidator, handler ru
 		return nil, err
 	}
 	if result == nil {
-		return nil, nil
+		// mark3labs turns a nil result into a JSON-RPC internal error; map
+		// it to an empty success, matching the gosdk adapter.
+		result = &runtime.CallToolResult{}
 	}
 	return toMCPResult(result), nil
 }
