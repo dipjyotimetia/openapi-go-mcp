@@ -78,6 +78,8 @@ The non-obvious choices made by `openapi-go-mcp`, why they exist, and what they 
 - **Many MCP clients accept `$ref`.** Claude, the official MCP go-sdk, and most modern validators all support draft-07. OpenAI-strict is the outlier.
 - **Explicit opt-in matches the contract.** If you ask for a lossy dialect, you get one. If you don't, you don't.
 
+**Free-form maps under `-openai-compat`.** Strict mode requires `additionalProperties: false` on every object, so a map-shaped object (`additionalProperties: true` or a schema, or `patternProperties`) cannot be expressed. The dialect closes the object anyway and appends a "Free-form map" note to its description, rather than leaving it open (the strict API would reject the whole tool) or remapping it to an array of key/value pairs (the generated handler forwards the body to the typed client unchanged, so the wire shape would no longer match). Use the default dialect for tools whose arguments are dictionaries.
+
 **Cost.** OpenAI users need to know the flag exists. Documented in [`usage-patterns.md`](usage-patterns.md#pattern-7--strict-mode-schema-for-openai-tool-calls) and the README CLI section.
 
 ## 6. Request bodies and content-aware responses
