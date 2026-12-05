@@ -273,9 +273,13 @@ openapi-go-mcp [flags]
                             • a directory (recursively walked, .yaml/.yml/.json)
                             • a glob pattern (filepath.Glob: *, ?, [...])
                             • a comma-separated list of any of the above
-                          When the value matches multiple specs, batch mode
-                          is activated: each spec gets its own <slug>mcp/
-                          subdirectory under -out. (required)
+                          A directory, glob or comma-separated list always
+                          activates batch mode, even if it matches only one
+                          spec: each spec gets its own <slug>mcp/
+                          subdirectory under -out. Directory walks and globs
+                          only pick up files with a top-level openapi /
+                          swagger key. Quote glob patterns so the shell does
+                          not expand them. (required)
   -out DIR                output directory (default ./mcp). In batch mode this
                           is the base directory; each spec lands in <out>/<slug>mcp/
   -package NAME           Go package name (default derived from spec title).
@@ -308,10 +312,14 @@ openapi-go-mcp [flags]
                           opted in with `x-mcp: true` are generated (default
                           is to generate every operation unless excluded with
                           `x-mcp: false`)
-  -force                  overwrite the generated *.mcp.go file if it exists;
-                          without this, an existing file is a fatal error
+  -force                  overwrite existing output (the *.mcp.go file, proxy
+                          scaffold files, or the -emit-v3 file); without
+                          this, an existing file is a fatal error. Files are
+                          written atomically.
   -list                   print the operations found in the spec and exit
-  -emit-v3 PATH           write the spec as OpenAPI 3 YAML to PATH (Swagger 2.0 conversion helper)
+  -emit-v3 PATH           write the spec as OpenAPI 3 YAML to PATH (Swagger 2.0
+                          conversion helper). External $refs are inlined into
+                          components so PATH can live in any directory.
   -warnings-as-errors     exit non-zero when any warning-level diagnostic fires
   -version                print version information and exit
 ```
@@ -347,7 +355,7 @@ get:
 
 ### Generating from many specs at once
 
-Point `-spec` at a directory, glob or comma-separated list. Each matching spec is generated into its own subdirectory of `-out`.
+Point `-spec` at a directory, glob or comma-separated list. Each matching spec is generated into its own subdirectory of `-out`. These three forms always use this batch layout, even when they match a single spec, so adding a spec later never moves existing output; name one file explicitly to get the single-spec layout and `-package`. Directory walks and globs skip YAML/JSON files without a top-level `openapi` or `swagger` key, such as `oapi-codegen` configs and shared `$ref` fragments.
 
 ```bash
 # Every spec under apis/, recursively
@@ -374,7 +382,7 @@ oapi-codegen -generate types,client -package pet -o gen/pet/pet.gen.go petstore-
 openapi-go-mcp -spec petstore-v3.yaml -out gen/petmcp -package petmcp -client-import ...
 ```
 
-`-emit-v3` also removes non-JSON response content types, which works around an oapi-codegen v2.7.0 issue with responses that declare several content types.
+`-emit-v3` also removes non-JSON response content types, which works around an oapi-codegen v2.7.0 issue with responses that declare several content types. External `$ref`s are inlined into `components`, so the emitted file works from any directory. An existing output file is only replaced with `-force`.
 
 ### Choosing an MCP library
 

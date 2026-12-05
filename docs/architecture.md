@@ -42,23 +42,29 @@ Both modes share schema conversion, parameter decoding, response wrapping, `x-mc
 The pipeline is conceptually single-spec — `loader.Load → CollectOperations →
 Render → write` — and that pipeline runs unchanged whether the user supplied
 one spec or one hundred. Multi-spec runs are an orchestration layer in front
-of it: `ExpandSpecArg` resolves the `-spec` argument into a list of
-`SpecRef`s, `batch.PlanFor` lifts each into a `(doc, generator.Options)`
-pair, and the CLI loops the single-spec pipeline once per pair.
+of it: `ExpandSpec` resolves the `-spec` argument into a list of
+`SpecRef`s plus a `Multi` flag, `batch.PlanFor` lifts each into a
+`(doc, generator.Options)` pair, and the CLI loops the single-spec pipeline
+once per pair. Batch mode is chosen by `Multi` — the *shape* of `-spec`
+(directory, glob or comma list) — never by how many specs matched, so the
+output layout does not change when a spec is added or removed.
 
 ```
 -spec value (file | URL | glob | directory | comma-list)
        │
        ▼
 ┌──────────────────────────────────────┐
-│ loader.ExpandSpecArg                 │   Resolves -spec into []SpecRef:
+│ loader.ExpandSpec                    │   Resolves -spec into []SpecRef:
 │   isHTTPURL → URL passthrough        │   URL passthrough, filepath.Glob for
-│   hasGlobMeta → filepath.Glob        │   *, ?, []; WalkDir for directories
-│   IsDir → expandDir (recursive)      │   (.yaml/.yml/.json only, dot-files
-│   else → single file                 │   skipped, symlinks not followed).
-└──────────────────────────────────────┘   Sorted + deduplicated.
-       │
-       ▼  []SpecRef
+│   exists on disk → literal path      │   *, ?, [] (only when no file of that
+│   hasGlobMeta → filepath.Glob        │   literal name exists); WalkDir for
+│   IsDir → expandDir (recursive)      │   directories (.yaml/.yml/.json only,
+│   else → single file                 │   dot-files skipped, symlinks not
+└──────────────────────────────────────┘   followed). Walk/glob matches are
+       │                                   sniffed for a top-level openapi /
+       │                                   swagger key. Sorted + deduplicated.
+       │                                   Multi = dir | glob | >1 entry.
+       ▼  []SpecRef, Multi
 ┌──────────────────────────────────────┐
 │ batch.PlanFor (per ref)              │   Single-spec mode: Opts pass through
 │   slug = filename stem [a-z0-9]      │   verbatim. Batch mode derives:
@@ -80,7 +86,7 @@ pair, and the CLI loops the single-spec pipeline once per pair.
 │     execute template    │            │
 │        │                │            │
 │        ▼ ([]byte, []Op) │            │
-│   os.WriteFile(.mcp.go) │            │
+│   atomic write (.mcp.go)│            │
 │   ┌── mode == proxy? ───┘            │
 │   │  WriteScaffold:                  │   Proxy mode also emits the
 │   │    main.go    (chosen SDK)       │   wrapper module so the user gets
@@ -175,9 +181,9 @@ OpenAI's tool-call API does not support `$ref`, `oneOf`/`anyOf`/`allOf`, or open
 ## Loader behaviour
 
 - **Validation**: every loaded spec passes through `openapi3.Validate(ctx)`. Invalid specs fail fast.
-- **External refs**: enabled. The loader uses `LoadFromDataWithPath` so relative `$ref`s in the spec resolve against the spec file's directory.
+- **External refs**: resolved through a custom `ReadFromURIFunc` (`pkg/loader/refs.go`), never kin-openapi's default reader. A spec loaded from a file resolves relative `$ref`s against the spec file's directory (file base URLs are built portably, including Windows drive letters and UNC paths) and may also reference http(s) URLs. A spec loaded from a URL may only follow http(s) refs on the same origin (scheme, host, port); `file:` refs and other origins are refused so a remote spec cannot pull local files into generated code. Every ref fetch uses the loader's HTTP client, size cap and deadline, and honours context cancellation.
 - **Swagger 2.0 conversion**: handled by `kin-openapi/openapi2conv.ToV3`. Body parameters become `requestBody`, response schemas become `responses.content`.
-- **`WriteV3YAMLJSONOnly`**: emits the in-memory v3 representation as YAML for downstream tools that only accept v3 (notably `oapi-codegen`). Non-JSON content types are pruned on a deep clone — the original document is not mutated.
+- **`WriteV3YAMLJSONOnly`**: emits the in-memory v3 representation as YAML for downstream tools that only accept v3 (notably `oapi-codegen`). On a deep clone (the original document is not mutated) it internalizes external `$ref`s into `components` so the output is self-contained, then prunes non-JSON response content types from operations, `components.responses`, callbacks and webhooks. The file is written atomically and parent directories are created.
 
 ## Generated handler shape
 
