@@ -643,36 +643,67 @@ func EncodeJSONBody(body any) (io.Reader, string, error) {
 	return bytes.NewReader(buf), "application/json", nil
 }
 
-// EncodeFormBody url-encodes args["body"] (expected to be a flat
-// map[string]any) as application/x-www-form-urlencoded. Non-scalar values
-// are stringified via stringifyParam so callers can pass arrays without a
-// separate encoding step.
+// EncodeFormBody url-encodes args["body"] (a JSON object) as
+// application/x-www-form-urlencoded, following the OpenAPI default for form
+// bodies (style=form, explode=true):
+//
+//   - scalars → one key=value pair (numbers in plain JSON notation);
+//   - arrays  → the key repeated once per item (tags=a&tags=b);
+//   - objects → one pair whose value is the JSON encoding (the OpenAPI
+//     default contentType for object properties is application/json);
+//   - null    → omitted, like an absent optional field.
+//
+// A missing or null body yields an empty form. Any other non-object body is
+// rejected with an invalid_body ToolError instead of silently sending an
+// empty form. Keys are emitted in sorted order for deterministic output.
 func EncodeFormBody(args map[string]any) (io.Reader, string, error) {
-	raw, ok := args["body"].(map[string]any)
-	if !ok || raw == nil {
-		return strings.NewReader(""), "application/x-www-form-urlencoded", nil
+	const contentType = "application/x-www-form-urlencoded"
+	rawBody, present := args["body"]
+	if !present || rawBody == nil {
+		return strings.NewReader(""), contentType, nil
+	}
+	raw, ok := rawBody.(map[string]any)
+	if !ok {
+		return nil, "", &ToolError{
+			Status:  400,
+			Code:    "invalid_body",
+			Message: fmt.Sprintf("form body must be an object, got %T", rawBody),
+		}
 	}
 	form := url.Values{}
-	// Sort keys for deterministic output — useful when tests inspect the
-	// raw request body and for upstream cache keys.
-	keys := make([]string, 0, len(raw))
-	for k := range raw {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		s, err := stringifyParam(raw[k])
-		if err != nil {
-			return nil, "", &ToolError{
-				Status:  400,
-				Code:    "invalid_body",
-				Message: fmt.Sprintf("encode form field %q: %v", k, err),
-				Cause:   err,
-			}
+	formErr := func(k string, err error) error {
+		return &ToolError{
+			Status:  400,
+			Code:    "invalid_body",
+			Message: fmt.Sprintf("encode form field %q: %v", k, err),
+			Cause:   err,
 		}
-		form.Set(k, s)
 	}
-	return strings.NewReader(form.Encode()), "application/x-www-form-urlencoded", nil
+	for k, v := range raw {
+		switch x := v.(type) {
+		case nil:
+			continue
+		case []any:
+			for _, item := range x {
+				if item == nil {
+					continue
+				}
+				s, err := stringifyParam(item)
+				if err != nil {
+					return nil, "", formErr(k, err)
+				}
+				form.Add(k, s)
+			}
+		default:
+			s, err := stringifyParam(x)
+			if err != nil {
+				return nil, "", formErr(k, err)
+			}
+			form.Set(k, s)
+		}
+	}
+	// url.Values.Encode sorts by key and keeps each key's value order.
+	return strings.NewReader(form.Encode()), contentType, nil
 }
 
 // DefaultMaxResponseBytes is the fail-safe response limit applied by proxy
