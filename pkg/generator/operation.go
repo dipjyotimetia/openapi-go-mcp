@@ -1308,13 +1308,12 @@ func mergeParamMetadata(schema map[string]any, f ParamField) {
 	}
 }
 
+// goMethodName returns the oapi-codegen typed-client method for an
+// operation. The base name follows oapi-codegen's operationId normalisation
+// exactly (see oapiOperationBase); a missing operationId becomes
+// "<method>-<path segments>", so GET /pets/{id} is GetPetsIdWithResponse.
 func goMethodName(operationID, method, path string) string {
-	if operationID == "" {
-		// oapi-codegen derives "<method>-<path segments>" with a lower-case
-		// method, so GET /pets/{id} becomes GetPetsId (not GETPetsId).
-		operationID = strings.ToLower(method) + " " + path
-	}
-	return PascalCase(operationID) + "WithResponse"
+	return oapiOperationBase(operationID, method, path) + "WithResponse"
 }
 
 // callMethodFor returns the oapi-codegen client method name the generated
@@ -1396,9 +1395,6 @@ func chooseDescription(op *openapi3.Operation) string {
 // Note: this is intentionally distinct from naming.sanitize, which preserves
 // dot/dash for MCP tool names but produces invalid Go identifiers.
 func goSafeIdent(s string) string {
-	if s == "" {
-		return "_"
-	}
 	var b strings.Builder
 	for i, r := range s {
 		switch {
@@ -1411,23 +1407,40 @@ func goSafeIdent(s string) string {
 		}
 	}
 	id := b.String()
+	if strings.Trim(id, "_") == "" {
+		// "_" is the blank identifier (it can't be read or addressed), and
+		// an all-underscore name is unreadable; give it a letter.
+		id = "p" + id
+	}
 	if token.IsKeyword(id) {
 		id += "_"
 	}
 	return id
 }
 
+// newGoVarUniquer returns a function that hands out distinct identifiers:
+// the first request for a base gets it verbatim, later ones get base_N with
+// the smallest N >= 2 not already handed out (so "a_b", "a_b", "a_b_2" yield
+// a_b, a_b_2, a_b_2_2 rather than colliding).
 func newGoVarUniquer() func(string) string {
-	seen := map[string]int{}
+	used := map[string]struct{}{}
+	next := map[string]int{}
 	return func(base string) string {
 		if base == "" {
-			base = "_"
+			base = "p"
 		}
-		seen[base]++
-		if seen[base] == 1 {
+		if _, taken := used[base]; !taken {
+			used[base] = struct{}{}
 			return base
 		}
-		return fmt.Sprintf("%s_%d", base, seen[base])
+		for n := max(next[base], 2); ; n++ {
+			candidate := fmt.Sprintf("%s_%d", base, n)
+			if _, taken := used[candidate]; !taken {
+				used[candidate] = struct{}{}
+				next[base] = n + 1
+				return candidate
+			}
+		}
 	}
 }
 

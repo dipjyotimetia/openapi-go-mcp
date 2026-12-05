@@ -11,9 +11,7 @@ package generator
 import (
 	"encoding/json"
 	"path"
-	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/getkin/kin-openapi/openapi3"
 )
@@ -45,7 +43,7 @@ func (f ParamField) GoTypeExpr(clientAlias string) string {
 func applyPathParamGoType(f *ParamField, opBase string, opLevel bool) {
 	inlineName := ""
 	if opLevel {
-		inlineName = opBase + "Params" + PascalCase(f.Name)
+		inlineName = oapiParamEnumTypeName(opBase, f.Name)
 	}
 	r := resolveParamGoType(f.Schema, inlineName)
 	f.GoType = r.name
@@ -132,14 +130,7 @@ func isPrimitiveType(t string) bool {
 
 // componentTypeName mirrors oapi-codegen's SchemaNameToTypeName.
 func componentTypeName(name string) string {
-	if name == "$" {
-		return "DollarSign"
-	}
-	n := PascalCase(name)
-	if n != "" && unicode.IsDigit(rune(n[0])) {
-		n = "N" + n
-	}
-	return n
+	return oapiSchemaNameToTypeName(name)
 }
 
 var goPredeclaredTypes = map[string]struct{}{
@@ -229,9 +220,25 @@ var handlerIdents = map[string]struct{}{
 	"runtime": {}, "json": {}, "http": {}, "context": {},
 }
 
+// goPredeclaredIdents is every identifier in Go's universe block. A local
+// named after one would shadow it for the rest of the closure (a param named
+// `string` breaks every later `var x string`).
+var goPredeclaredIdents = map[string]struct{}{
+	"any": {}, "bool": {}, "byte": {}, "comparable": {}, "complex64": {},
+	"complex128": {}, "error": {}, "float32": {}, "float64": {}, "int": {},
+	"int8": {}, "int16": {}, "int32": {}, "int64": {}, "rune": {},
+	"string": {}, "uint": {}, "uint8": {}, "uint16": {}, "uint32": {},
+	"uint64": {}, "uintptr": {},
+	"true": {}, "false": {}, "iota": {}, "nil": {},
+	"append": {}, "cap": {}, "clear": {}, "close": {}, "complex": {},
+	"copy": {}, "delete": {}, "imag": {}, "len": {}, "make": {}, "max": {},
+	"min": {}, "new": {}, "panic": {}, "print": {}, "println": {},
+	"real": {}, "recover": {},
+}
+
 // assignPathParamGoVars gives every path param a unique local name that
-// doesn't shadow a handler identifier, the client package alias, or a
-// package qualifier used by any path param type.
+// doesn't shadow a handler identifier, a predeclared identifier, the client
+// package alias, or a package qualifier used by any path param type.
 func assignPathParamGoVars(fields []ParamField, clientImport string, unique func(string) string) {
 	reserved := map[string]struct{}{}
 	clientAlias := path.Base(clientImport)
@@ -246,7 +253,8 @@ func assignPathParamGoVars(fields []ParamField, clientImport string, unique func
 		base := fields[i].GoVar
 		_, isHandler := handlerIdents[base]
 		_, isPkg := reserved[base]
-		if isHandler || isPkg {
+		_, isPredeclared := goPredeclaredIdents[base]
+		if isHandler || isPkg || isPredeclared {
 			base += "_"
 		}
 		fields[i].GoVar = unique(base)
@@ -262,30 +270,5 @@ func jsonBodyTag(contentType string) string {
 	if contentType == "" || contentType == "application/json" {
 		return "JSON"
 	}
-	camel := PascalCase(strings.ReplaceAll(contentType, "+", "-plus-"))
-	parts := camelCaseParts.FindAllString(camel, -1)
-	for i, part := range parts {
-		if v, ok := oapiInitialisms[strings.ToLower(part)]; ok {
-			parts[i] = v
-		}
-	}
-	return strings.Join(parts, "")
+	return oapiMediaTypeToCamelCase(contentType)
 }
-
-var camelCaseParts = regexp.MustCompile(`[\p{Lu}\d]+([\p{Ll}\d]+|$)`)
-
-// oapiInitialisms is oapi-codegen's initialism list used when naming
-// content-type-specific request bodies.
-var oapiInitialisms = func() map[string]string {
-	m := map[string]string{}
-	for _, w := range []string{
-		"ACL", "API", "ASCII", "CPU", "CSS", "DB", "DNS", "EOF", "GUID", "HTML",
-		"HTTP", "HTTPS", "ID", "IP", "JSON", "QPS", "RAM", "RPC", "SLA", "SMTP",
-		"SQL", "SSH", "TCP", "TLS", "TTL", "UDP", "UI", "GID", "UID", "UUID",
-		"URI", "URL", "UTF8", "VM", "XML", "XMPP", "XSRF", "XSS", "SIP", "RTP",
-		"AMQP", "TS",
-	} {
-		m[strings.ToLower(w)] = w
-	}
-	return m
-}()
