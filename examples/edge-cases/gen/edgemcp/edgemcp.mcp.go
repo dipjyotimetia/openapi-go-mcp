@@ -52,7 +52,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -96,7 +98,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -142,7 +146,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			StrictInputSchema: provider == runtime.LLMProviderOpenAI,
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -178,7 +184,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -227,7 +235,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -260,11 +270,12 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -279,7 +290,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			RawOutputSchema:   json.RawMessage(output_patchResource),
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -300,11 +313,12 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -319,7 +333,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -332,11 +348,12 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -351,7 +368,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			RawOutputSchema:   json.RawMessage(output_createOrFetch),
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -364,11 +383,13 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
+				201,
 			), nil
 		},
 	)
@@ -383,7 +404,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -396,11 +419,12 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -415,7 +439,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -448,7 +474,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -461,11 +489,12 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/vnd.api+json",
+				200,
 			), nil
 		},
 	)
@@ -480,7 +509,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -531,7 +562,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -587,7 +620,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -643,7 +678,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{Title: "Set ticket status"},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -679,7 +716,9 @@ func RegisterEdgeCasesAPIClientWithProvider(s runtime.MCPServer, c edge.ClientWi
 			Annotations:       &runtime.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)

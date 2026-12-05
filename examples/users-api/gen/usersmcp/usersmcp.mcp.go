@@ -54,7 +54,9 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			Annotations:       &runtime.ToolAnnotations{Title: "Health check (no params)", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -67,11 +69,12 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -86,7 +89,9 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			Annotations:       &runtime.ToolAnnotations{Title: "List users", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -103,11 +108,12 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -122,7 +128,9 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			Annotations:       &runtime.ToolAnnotations{Title: "Delete user", IdempotentHint: true, DestructiveHint: runtime.BoolPtr(true)},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -159,7 +167,9 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			Annotations:       &runtime.ToolAnnotations{Title: "Get user", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -176,11 +186,12 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -196,7 +207,9 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			Annotations:       &runtime.ToolAnnotations{Title: "Partial update"},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -217,11 +230,12 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -237,7 +251,9 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			Annotations:       &runtime.ToolAnnotations{Title: "Replace user", IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -262,11 +278,12 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -282,7 +299,9 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			Annotations:       &runtime.ToolAnnotations{Title: "Get post for user", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -303,11 +322,12 @@ func RegisterUsersAPIClientWithProvider(s runtime.MCPServer, c users.ClientWithR
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
