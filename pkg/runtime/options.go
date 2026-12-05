@@ -318,6 +318,14 @@ func ApplyExtraPropertiesToContext(ctx context.Context, args map[string]any, pro
 		if !ok || p.ContextKey == nil {
 			continue
 		}
+		// Adapters decode numbers as json.Number to keep integer precision.
+		// Extra properties have always reached the context as float64, so
+		// keep that contract for "number" / "integer" properties.
+		if n, isNumber := v.(json.Number); isNumber {
+			if f, err := n.Float64(); err == nil {
+				v = f
+			}
+		}
 		ctx = context.WithValue(ctx, p.ContextKey, v)
 	}
 	return ctx

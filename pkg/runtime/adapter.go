@@ -9,17 +9,32 @@
 package runtime
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 // DecodeArguments normalises an SDK-supplied arguments value into the
 // map[string]any shape the generated handlers consume. It accepts:
 //
-//   - nil / empty                       → empty map
-//   - map[string]any (mark3labs path)   → returned verbatim
-//   - json.RawMessage / []byte (gosdk)  → JSON-unmarshalled
-//   - string                            → JSON-unmarshalled (defensive)
+//   - nil / empty / JSON null           → empty map
+//   - json.RawMessage / []byte          → JSON-decoded (go-sdk, and mark3labs
+//     via CallToolRequest.GetRawArguments)
+//   - string                            → JSON-decoded (defensive)
+//   - map[string]any                    → deep-copied through JSON
+//
+// Numbers are always decoded as json.Number (json.Decoder.UseNumber), so an
+// integer such as 9007199254740993 or 10^21 reaches the typed decoders with
+// its exact literal instead of being rounded through float64. Every runtime
+// consumer (DecodeField and friends, input validation, proxy serialisation,
+// multipart and form builders) accepts json.Number as well as float64.
+//
+// A map[string]any is re-encoded so its numbers are normalised to
+// json.Number too and so handlers can never mutate the SDK's own request
+// value. Precision lost before the map reached us (an SDK that decoded the
+// wire bytes into float64) cannot be recovered; adapters therefore pass the
+// raw JSON bytes whenever the SDK exposes them.
 //
 // Any other shape, or a JSON parse failure, returns a *ToolError so adapters
 // can surface a consistent IsError tool result regardless of which SDK
@@ -29,26 +44,15 @@ func DecodeArguments(raw any) (map[string]any, error) {
 	switch v := raw.(type) {
 	case nil:
 		return map[string]any{}, nil
-	case map[string]any:
-		return v, nil
 	case json.RawMessage:
-		if len(v) == 0 {
-			return map[string]any{}, nil
-		}
 		return unmarshalArgs(v)
 	case []byte:
-		if len(v) == 0 {
-			return map[string]any{}, nil
-		}
 		return unmarshalArgs(v)
 	case string:
-		if v == "" {
-			return map[string]any{}, nil
-		}
 		return unmarshalArgs([]byte(v))
 	default:
-		// Last-ditch: JSON-marshal then unmarshal. Catches exotic shapes
-		// (e.g. map[string]json.RawMessage) without failing loudly.
+		// map[string]any and exotic shapes (e.g. map[string]json.RawMessage):
+		// JSON-marshal, then decode with UseNumber.
 		buf, err := json.Marshal(v)
 		if err != nil {
 			return nil, &ToolError{
@@ -63,14 +67,31 @@ func DecodeArguments(raw any) (map[string]any, error) {
 }
 
 func unmarshalArgs(buf []byte) (map[string]any, error) {
-	out := map[string]any{}
-	if err := json.Unmarshal(buf, &out); err != nil {
+	if len(bytes.TrimSpace(buf)) == 0 {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(buf))
+	dec.UseNumber()
+	var out map[string]any
+	err := dec.Decode(&out)
+	if err == nil {
+		// Reject trailing content the way json.Unmarshal would.
+		if _, tokErr := dec.Token(); tokErr != io.EOF {
+			err = fmt.Errorf("invalid character after top-level value")
+		}
+	}
+	if err != nil {
 		return nil, &ToolError{
 			Status:  400,
 			Code:    "invalid_arguments",
 			Message: "decode arguments: " + err.Error(),
 			Cause:   err,
 		}
+	}
+	if out == nil {
+		// `"arguments": null` decodes to a nil map; handlers expect a
+		// writable, non-nil map.
+		out = map[string]any{}
 	}
 	return out, nil
 }

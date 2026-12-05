@@ -63,15 +63,18 @@ func (a *adapter) AddTool(tool runtime.Tool, handler runtime.ToolHandler) {
 		mcpTool.Annotations = converted
 	}
 	a.s.AddTool(mcpTool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return callTool(ctx, validator, handler, req.Params.Arguments)
+		// GetRawArguments returns the original JSON bytes for JSON-RPC
+		// requests. Decoding those (rather than the float64-based map
+		// mark3labs builds) keeps large integers exact.
+		return callTool(ctx, validator, handler, req.GetRawArguments())
 	})
 }
 
 func callTool(ctx context.Context, validator *runtime.InputValidator, handler runtime.ToolHandler, rawArguments any) (*mcp.CallToolResult, error) {
-	// mark3labs deserialises Arguments to map[string]any when the wire
-	// shape allows; route through runtime.DecodeArguments so malformed
-	// or exotic inputs (e.g. a raw string accidentally passed) yield the
-	// same IsError result the gosdk adapter produces.
+	// rawArguments is json.RawMessage for JSON-RPC requests and falls back
+	// to the decoded Arguments value (usually map[string]any) for in-process
+	// callers. Route through runtime.DecodeArguments so malformed or exotic
+	// inputs yield the same IsError result the gosdk adapter produces.
 	args, err := runtime.DecodeArguments(rawArguments)
 	if err != nil {
 		toolResult, _ := runtime.HandleError(err)
