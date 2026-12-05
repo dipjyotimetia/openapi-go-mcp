@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -147,6 +148,11 @@ type Operation struct {
 	// only — error results (IsError=true) carry the runtime's
 	// {"status","headers","body"} envelope instead.
 	OutputSchemaJSON string
+	// OutputSchemaStatuses lists the explicit 2xx status codes whose JSON
+	// payload OutputSchemaJSON describes (the picked response plus any other
+	// 2xx sharing the same schema). Empty means every 2xx is covered (a
+	// "default" or "2XX" pick), so the runtime applies no status filter.
+	OutputSchemaStatuses []int
 	// Security lists the OpenAPI security alternatives (OR) and schemes
 	// within each alternative (AND) the proxy must satisfy. It is populated
 	// only in ModeProxy; companion mode leaves it nil.
@@ -398,6 +404,7 @@ func buildOperation(item *openapi3.PathItem, op *openapi3.Operation, method, pat
 			return out, err
 		}
 		out.OutputSchemaJSON = outputSchema
+		out.OutputSchemaStatuses = outputSchemaStatuses(op.Responses, pick)
 	}
 
 	schema, fileFields, err := buildInputSchema(out, conv)
@@ -580,6 +587,48 @@ func pickResponseContent(responses *openapi3.Responses) responsePick {
 	return responsePick{Kind: BodyNone, Has2xx: has2xx}
 }
 
+// outputSchemaStatuses returns the sorted explicit 2xx status codes whose
+// JSON response shares the picked schema, i.e. the responses the advertised
+// output schema actually describes. A "default" or range ("2XX") pick covers
+// every 2xx and yields nil, as does any explicit 2XX range response sharing
+// the schema.
+func outputSchemaStatuses(responses *openapi3.Responses, pick responsePick) []int {
+	if pick.Schema == nil || pick.Schema.Value == nil {
+		return nil
+	}
+	code, err := strconv.Atoi(pick.Code)
+	if err != nil || code < 200 || code > 299 {
+		return nil
+	}
+	respMap := responses.Map()
+	codes := make([]string, 0, len(respMap))
+	for c := range respMap {
+		codes = append(codes, c)
+	}
+	sort.Strings(codes)
+	var statuses []int
+	for _, c := range codes {
+		if len(c) != 3 || c[0] != '2' {
+			continue
+		}
+		ref := respMap[c]
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		kind, _, schema := pickRequestContent(ref.Value.Content, "")
+		if kind != BodyJSON || schema == nil || schema.Value != pick.Schema.Value {
+			continue
+		}
+		n, err := strconv.Atoi(c)
+		if err != nil {
+			// "2XX" with the same schema: every 2xx is described.
+			return nil
+		}
+		statuses = append(statuses, n)
+	}
+	return statuses
+}
+
 // responsePick is pickResponseContent's result: the chosen response content
 // type, the media type's schema (nil when it declares none), the status code
 // it came from ("" when nothing matched), and whether the operation declares
@@ -644,6 +693,8 @@ func buildOutputSchema(ref *openapi3.SchemaRef, inputConv *SchemaConverter) (str
 	// self-contained JSON Schema document.
 	conv := NewSchemaConverter(inputConv.OpenAICompat)
 	conv.Adopt(inputConv.NameByPtr())
+	// Output schemas describe responses: writeOnly properties are dropped.
+	conv.usage = usageOutput
 	root := conv.Convert(ref)
 	defs := conv.Defs()
 	if ptr, ok := root["$ref"].(string); ok {
@@ -1007,104 +1058,201 @@ func bodyInputSchema(op Operation, conv *SchemaConverter) (map[string]any, []Req
 	bodySchema := conv.Convert(op.RequestBody)
 	var fileFields []RequestFilePart
 	if op.RequestBodyKind == BodyMultipart {
-		fileFields = rewriteMultipartBinaryFields(bodySchema, op.requestBodyEncoding)
+		bodySchema, fileFields = rewriteMultipartBinaryFields(bodySchema, op.requestBodyEncoding, conv.Defs())
 	}
 	return bodySchema, fileFields
 }
 
 // rewriteMultipartBinaryFields walks the properties of a converted multipart
-// body schema and rewrites every {type:"string", format:"binary"} leaf into
-// a base64-encoded-string shape suitable for an MCP JSON argument. It returns
-// one RequestFilePart per rewritten field — top-level paths like "/avatar" or
-// nested paths like "/user/avatar". OpenAPI `encoding[name]` metadata
-// populates ContentType for top-level binary properties only; nested leaves
-// fall back to the runtime's default per-part content type because the spec
-// has no equivalent metadata for them.
+// body schema and rewrites every binary string leaf ({type:"string",
+// format:"binary"}, or an OpenAPI 3.1 contentMediaType / contentEncoding:
+// base64 string) into a base64-encoded-string shape suitable for an MCP JSON
+// argument. It returns the (possibly replaced) root and one RequestFilePart
+// per rewritten field — top-level paths like "/avatar" or nested paths like
+// "/user/avatar". OpenAPI `encoding[name]` metadata populates ContentType for
+// top-level binary properties; otherwise a binary contentMediaType is used,
+// and failing both the runtime's default per-part content type applies.
 //
-// Arrays of binary items are deliberately not walked in v1 — sending one
-// multipart part per array element requires a runtime contract this release
-// doesn't ship.
-func rewriteMultipartBinaryFields(root map[string]any, encoding openapi3.Encodings) []RequestFilePart {
+// In the default dialect the body (or a nested property) is often a bare
+// {"$ref": "#/$defs/Upload"}. When the referenced definition contains binary
+// leaves, the reference is replaced by a rewritten deep copy of the
+// definition, so the shared $defs entry (which other parts of the tool's
+// schema may also reference) is never mutated and both dialects describe
+// the same base64 contract the runtime implements.
+//
+// Arrays of binary items produce one Repeated part; binary leaves nested
+// inside arrays of objects or composition branches are not walked.
+func rewriteMultipartBinaryFields(root map[string]any, encoding openapi3.Encodings, defs map[string]any) (map[string]any, []RequestFilePart) {
 	var parts []RequestFilePart
-	walkMultipartProperties(root, "", encoding, &parts)
-	return parts
+	root = inlineBinaryDefRef(root, defs)
+	walkMultipartProperties(root, "", encoding, defs, &parts)
+	return root, parts
 }
 
 // walkMultipartProperties recurses into the `properties` map of node, rewriting
 // binary leaves and appending RequestFileParts. prefix is the JSON-pointer
 // path that locates node within the body object (empty for the root).
-func walkMultipartProperties(node map[string]any, prefix string, encoding openapi3.Encodings, parts *[]RequestFilePart) {
-	propsAny, ok := node["properties"]
-	if !ok {
-		return
-	}
-	props, ok := propsAny.(map[string]any)
+func walkMultipartProperties(node map[string]any, prefix string, encoding openapi3.Encodings, defs map[string]any, parts *[]RequestFilePart) {
+	props, ok := node["properties"].(map[string]any)
 	if !ok || len(props) == 0 {
 		return
 	}
-	names := make([]string, 0, len(props))
-	for name := range props {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(props)) {
 		sub, ok := props[name].(map[string]any)
 		if !ok {
 			continue
 		}
+		sub = inlineBinaryDefRef(sub, defs)
+		props[name] = sub
 		path := prefix + "/" + name
 		if isBinaryStringLeaf(sub) {
-			delete(sub, "format")
-			sub["contentEncoding"] = "base64"
-			if _, has := sub["description"]; !has {
-				sub["description"] = "base64-encoded binary"
-			}
-			part := RequestFilePart{Path: path}
-			// OpenAPI `encoding` keys match only top-level properties of a
-			// multipart body — nested binary leaves have no spec-defined
-			// per-part metadata and fall back to runtime defaults.
-			if prefix == "" {
-				if enc, ok := encoding[name]; ok && enc != nil {
-					part.ContentType = enc.ContentType
-				}
-			}
-			*parts = append(*parts, part)
+			*parts = append(*parts, binaryFilePart(sub, path, prefix == "", false, encoding[name]))
 			continue
 		}
-		if items, ok := sub["items"].(map[string]any); ok && isBinaryStringLeaf(items) {
-			delete(items, "format")
-			items["contentEncoding"] = "base64"
-			if _, has := items["description"]; !has {
-				items["description"] = "base64-encoded binary"
+		if items, ok := sub["items"].(map[string]any); ok {
+			items = inlineBinaryDefRef(items, defs)
+			if isBinaryStringLeaf(items) {
+				sub["items"] = items
+				*parts = append(*parts, binaryFilePart(items, path, prefix == "", true, encoding[name]))
+				continue
 			}
-			part := RequestFilePart{Path: path, Repeated: true}
-			if prefix == "" {
-				if enc, ok := encoding[name]; ok && enc != nil {
-					part.ContentType = enc.ContentType
-				}
-			}
-			*parts = append(*parts, part)
-			continue
 		}
 		// Recurse into nested objects. oneOf branches are not walked.
 		if typeIs(sub, "object") || sub["properties"] != nil {
-			walkMultipartProperties(sub, path, encoding, parts)
+			walkMultipartProperties(sub, path, encoding, defs, parts)
 		}
 	}
 }
 
-// isBinaryStringLeaf reports whether m is a schema leaf of the form
-// {type:"string", format:"binary"}. Other modifiers (description, title, …)
-// are allowed; presence of "properties" disqualifies it (that would be an
+// binaryFilePart rewrites a binary leaf in place into its base64 MCP shape
+// and returns the matching RequestFilePart. OpenAPI `encoding` keys match
+// only top-level properties of a multipart body, so enc is consulted only
+// when topLevel is set; a binary contentMediaType is the fallback.
+func binaryFilePart(leaf map[string]any, path string, topLevel, repeated bool, enc *openapi3.Encoding) RequestFilePart {
+	if f, _ := leaf["format"].(string); f == "binary" {
+		delete(leaf, "format")
+	}
+	leaf["contentEncoding"] = "base64"
+	if _, has := leaf["description"]; !has {
+		leaf["description"] = "base64-encoded binary"
+	}
+	part := RequestFilePart{Path: path, Repeated: repeated}
+	if topLevel && enc != nil && enc.ContentType != "" {
+		part.ContentType = enc.ContentType
+	} else if mt, _ := leaf["contentMediaType"].(string); isBinaryMediaType(mt) {
+		part.ContentType = mt
+	}
+	return part
+}
+
+// inlineBinaryDefRef returns node unchanged unless it is a local $defs
+// reference whose target contains a binary leaf; then it returns a deep copy
+// of the target (with node's sibling keywords applied) that the caller may
+// rewrite without touching the shared definition.
+func inlineBinaryDefRef(node map[string]any, defs map[string]any) map[string]any {
+	name, ok := defRefTarget(node["$ref"])
+	if !ok {
+		return node
+	}
+	target, ok := defs[name].(map[string]any)
+	if !ok || !containsBinaryLeaf(target, defs, map[string]bool{name: true}) {
+		return node
+	}
+	out, _ := deepCopyJSON(target).(map[string]any)
+	for k, v := range node {
+		if k != "$ref" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// containsBinaryLeaf reports whether walkMultipartProperties would find a
+// binary leaf under node, following local $defs references. seen guards
+// against recursive definitions.
+func containsBinaryLeaf(node map[string]any, defs map[string]any, seen map[string]bool) bool {
+	if name, ok := defRefTarget(node["$ref"]); ok {
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+		target, _ := defs[name].(map[string]any)
+		return target != nil && containsBinaryLeaf(target, defs, seen)
+	}
+	if isBinaryStringLeaf(node) {
+		return true
+	}
+	if items, ok := node["items"].(map[string]any); ok && containsBinaryLeaf(items, defs, seen) {
+		return true
+	}
+	props, _ := node["properties"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(props)) {
+		if sub, ok := props[name].(map[string]any); ok && containsBinaryLeaf(sub, defs, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// deepCopyJSON copies the map/slice structure of a converted schema; scalar
+// leaves are shared (they are never mutated).
+func deepCopyJSON(v any) any {
+	switch value := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(value))
+		for k, child := range value {
+			out[k] = deepCopyJSON(child)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, child := range value {
+			out[i] = deepCopyJSON(child)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// isBinaryStringLeaf reports whether m is a schema leaf describing binary
+// content: a string with format "binary" (OpenAPI 3.0), or a string — typed
+// or untyped — carrying OpenAPI 3.1's contentEncoding: base64 or a
+// non-textual contentMediaType. Other modifiers (description, title, …) are
+// allowed; presence of "properties" disqualifies it (that would be an
 // object, not a leaf).
 func isBinaryStringLeaf(m map[string]any) bool {
-	if !typeIs(m, "string") {
-		return false
-	}
-	if f, _ := m["format"].(string); f != "binary" {
-		return false
-	}
 	if _, hasProps := m["properties"]; hasProps {
+		return false
+	}
+	_, typed := m["type"]
+	if typed && !typeIs(m, "string") {
+		return false
+	}
+	encoding, _ := m["contentEncoding"].(string)
+	mediaType, _ := m["contentMediaType"].(string)
+	if strings.EqualFold(encoding, "base64") || isBinaryMediaType(mediaType) {
+		return true
+	}
+	format, _ := m["format"].(string)
+	return typed && format == "binary"
+}
+
+// isBinaryMediaType reports whether a contentMediaType names non-textual
+// content. Text, JSON, XML and form media types describe character data that
+// travels as an ordinary string part.
+func isBinaryMediaType(mt string) bool {
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	if i := strings.IndexByte(mt, ';'); i >= 0 {
+		mt = strings.TrimSpace(mt[:i])
+	}
+	switch {
+	case mt == "":
+		return false
+	case strings.HasPrefix(mt, "text/"),
+		mt == "application/json", strings.HasSuffix(mt, "+json"),
+		mt == "application/xml", strings.HasSuffix(mt, "+xml"),
+		mt == "application/x-www-form-urlencoded":
 		return false
 	}
 	return true
@@ -1120,6 +1268,8 @@ func contentKeys(c openapi3.Content) []string {
 }
 
 func buildInputSchema(op Operation, conv *SchemaConverter) (string, []RequestFilePart, error) {
+	// Input schemas describe requests: readOnly properties are dropped.
+	conv.usage = usageInput
 	root := map[string]any{
 		"type":       "object",
 		"properties": map[string]any{},
@@ -1162,7 +1312,7 @@ func buildInputSchema(op Operation, conv *SchemaConverter) (string, []RequestFil
 	if conv.OpenAICompat {
 		enforceOpenAIStrictObjects(root)
 	}
-	if defs := conv.Defs(); len(defs) > 0 {
+	if defs := reachableDefs(root, conv.Defs()); len(defs) > 0 {
 		root["$defs"] = defs
 	}
 
@@ -1171,6 +1321,38 @@ func buildInputSchema(op Operation, conv *SchemaConverter) (string, []RequestFil
 		return "", nil, fmt.Errorf("marshal input schema: %w", err)
 	}
 	return string(buf), fileFields, nil
+}
+
+// reachableDefs returns the subset of defs that root references, directly or
+// through other definitions. Definitions orphaned by a rewrite (a multipart
+// body whose $ref was replaced by a rewritten copy) are left out.
+func reachableDefs(root map[string]any, defs map[string]any) map[string]any {
+	if len(defs) == 0 {
+		return defs
+	}
+	out := map[string]any{}
+	var visit func(any)
+	visit = func(node any) {
+		schema, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if name, ok := defRefTarget(schema["$ref"]); ok {
+			if def, exists := defs[name]; exists {
+				if _, done := out[name]; !done {
+					out[name] = def
+					visit(def)
+				}
+			}
+		}
+		props, _ := schema["properties"].(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(props)) {
+			visit(props[name])
+		}
+		walkSubschemas(schema, visit)
+	}
+	visit(root)
+	return out
 }
 
 // paramGroupSchema builds the object schema for one parameter location
@@ -1209,78 +1391,105 @@ func paramGroupSchema(fields []ParamField, conv *SchemaConverter) (schema map[st
 // made nullable, which lets a strict caller send null as the absence marker.
 //
 // It runs after the complete input envelope has been assembled so it covers
-// both converted OpenAPI schemas and synthetic path/query/header groups.
+// both converted OpenAPI schemas and synthetic path/query/header groups. The
+// walk descends only through schema-valued keywords, so a property that is
+// literally named "properties" (GeoJSON) or a default/example/enum value that
+// happens to contain such a key is never mistaken for a schema.
 func enforceOpenAIStrictObjects(node any) {
-	switch value := node.(type) {
-	case map[string]any:
-		props, hasProps := value["properties"].(map[string]any)
-		if hasProps {
-			required := requiredPropertyNames(value["required"])
-			names := make([]string, 0, len(props))
-			for name := range props {
-				names = append(names, name)
+	schema, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+	if props, hasProps := schema["properties"].(map[string]any); hasProps {
+		required := requiredPropertyNames(schema["required"])
+		names := append([]string{}, slices.Sorted(maps.Keys(props))...)
+		for _, name := range names {
+			if !required[name] {
+				props[name] = makeSchemaNullable(props[name])
 			}
-			sort.Strings(names)
-			for _, name := range names {
-				if !required[name] {
-					makeSchemaNullable(props[name])
-					required[name] = true
-				}
-			}
-			value["required"] = names
-			value["additionalProperties"] = false
+			enforceOpenAIStrictObjects(props[name])
 		}
-		for _, child := range value {
-			enforceOpenAIStrictObjects(child)
+		schema["required"] = names
+		schema["additionalProperties"] = false
+	}
+	walkSubschemas(schema, enforceOpenAIStrictObjects)
+}
+
+// JSON Schema keywords whose value is a schema, a list of schemas, or a map
+// of names to schemas ("properties" is handled by each walker). Walkers over
+// converted schemas recurse through these only — never through annotation
+// values such as default, examples, enum or const.
+var (
+	schemaValuedKeywords = []string{"items", "additionalProperties", "not", "contains", "propertyNames", "if", "then", "else", "contentSchema", "unevaluatedItems", "unevaluatedProperties"}
+	schemaListKeywords   = []string{"allOf", "anyOf", "oneOf", "prefixItems"}
+	schemaMapKeywords    = []string{"$defs", "patternProperties", "dependentSchemas"}
+)
+
+// walkSubschemas calls visit on every direct subschema of schema reachable
+// through a schema-valued keyword other than "properties", in a stable order.
+func walkSubschemas(schema map[string]any, visit func(any)) {
+	for _, key := range schemaValuedKeywords {
+		if child, ok := schema[key]; ok {
+			visit(child)
 		}
-	case []any:
-		for _, child := range value {
-			enforceOpenAIStrictObjects(child)
+	}
+	for _, key := range schemaListKeywords {
+		list, _ := schema[key].([]any)
+		for _, child := range list {
+			visit(child)
+		}
+	}
+	for _, key := range schemaMapKeywords {
+		children, _ := schema[key].(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(children)) {
+			visit(children[name])
 		}
 	}
 }
 
 func requiredPropertyNames(raw any) map[string]bool {
 	set := map[string]bool{}
-	names, _ := raw.([]any)
-	for _, name := range names {
-		if s, ok := name.(string); ok {
-			set[s] = true
+	switch names := raw.(type) {
+	case []any:
+		for _, name := range names {
+			if s, ok := name.(string); ok {
+				set[s] = true
+			}
+		}
+	case []string:
+		for _, name := range names {
+			set[name] = true
 		}
 	}
 	return set
 }
 
-func makeSchemaNullable(raw any) {
+// makeSchemaNullable returns raw widened to also accept null, for an
+// optional property that strict mode forces into required. Typed schemas
+// gain "null" in their type list (enum/const admit null too); an untyped
+// schema with constraining keywords is wrapped as anyOf [schema, {type:
+// null}]; an unconstrained schema is returned unchanged because it already
+// accepts null.
+func makeSchemaNullable(raw any) any {
 	schema, ok := raw.(map[string]any)
 	if !ok {
-		return
+		return raw
 	}
-	switch typ := schema["type"].(type) {
-	case string:
-		if typ != "null" {
-			schema["type"] = []any{typ, "null"}
-		}
-	case []any:
-		hasNull := false
-		for _, candidate := range typ {
-			if candidate == "null" {
-				hasNull = true
-				break
+	_, hasType := schema["type"]
+	_, hasEnum := schema["enum"]
+	_, hasConst := schema["const"]
+	if hasType || hasEnum || hasConst {
+		addNullToSchema(schema)
+		return schema
+	}
+	if branches, ok := schema["anyOf"].([]any); ok {
+		for _, branch := range branches {
+			if m, ok := branch.(map[string]any); ok && m["type"] == "null" {
+				return schema
 			}
 		}
-		if !hasNull {
-			schema["type"] = append(typ, "null")
-		}
 	}
-	if enum, ok := schema["enum"].([]any); ok {
-		for _, value := range enum {
-			if value == nil {
-				return
-			}
-		}
-		schema["enum"] = append(enum, nil)
-	}
+	return wrapNullable(schema)
 }
 
 // mergeParamMetadata copies Parameter-object-level description / example /
@@ -1308,13 +1517,12 @@ func mergeParamMetadata(schema map[string]any, f ParamField) {
 	}
 }
 
+// goMethodName returns the oapi-codegen typed-client method for an
+// operation. The base name follows oapi-codegen's operationId normalisation
+// exactly (see oapiOperationBase); a missing operationId becomes
+// "<method>-<path segments>", so GET /pets/{id} is GetPetsIdWithResponse.
 func goMethodName(operationID, method, path string) string {
-	if operationID == "" {
-		// oapi-codegen derives "<method>-<path segments>" with a lower-case
-		// method, so GET /pets/{id} becomes GetPetsId (not GETPetsId).
-		operationID = strings.ToLower(method) + " " + path
-	}
-	return PascalCase(operationID) + "WithResponse"
+	return oapiOperationBase(operationID, method, path) + "WithResponse"
 }
 
 // callMethodFor returns the oapi-codegen client method name the generated
@@ -1396,9 +1604,6 @@ func chooseDescription(op *openapi3.Operation) string {
 // Note: this is intentionally distinct from naming.sanitize, which preserves
 // dot/dash for MCP tool names but produces invalid Go identifiers.
 func goSafeIdent(s string) string {
-	if s == "" {
-		return "_"
-	}
 	var b strings.Builder
 	for i, r := range s {
 		switch {
@@ -1411,23 +1616,40 @@ func goSafeIdent(s string) string {
 		}
 	}
 	id := b.String()
+	if strings.Trim(id, "_") == "" {
+		// "_" is the blank identifier (it can't be read or addressed), and
+		// an all-underscore name is unreadable; give it a letter.
+		id = "p" + id
+	}
 	if token.IsKeyword(id) {
 		id += "_"
 	}
 	return id
 }
 
+// newGoVarUniquer returns a function that hands out distinct identifiers:
+// the first request for a base gets it verbatim, later ones get base_N with
+// the smallest N >= 2 not already handed out (so "a_b", "a_b", "a_b_2" yield
+// a_b, a_b_2, a_b_2_2 rather than colliding).
 func newGoVarUniquer() func(string) string {
-	seen := map[string]int{}
+	used := map[string]struct{}{}
+	next := map[string]int{}
 	return func(base string) string {
 		if base == "" {
-			base = "_"
+			base = "p"
 		}
-		seen[base]++
-		if seen[base] == 1 {
+		if _, taken := used[base]; !taken {
+			used[base] = struct{}{}
 			return base
 		}
-		return fmt.Sprintf("%s_%d", base, seen[base])
+		for n := max(next[base], 2); ; n++ {
+			candidate := fmt.Sprintf("%s_%d", base, n)
+			if _, taken := used[candidate]; !taken {
+				used[candidate] = struct{}{}
+				next[base] = n + 1
+				return candidate
+			}
+		}
 	}
 }
 

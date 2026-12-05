@@ -53,7 +53,9 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			Annotations:       &runtime.ToolAnnotations{Title: "Fetch an author by id", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -70,11 +72,12 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -89,7 +92,9 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			Annotations:       &runtime.ToolAnnotations{Title: "List books", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -106,11 +111,12 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -126,7 +132,9 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			Annotations:       &runtime.ToolAnnotations{Title: "Add a book"},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -147,11 +155,12 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				201,
 			), nil
 		},
 	)
@@ -166,7 +175,9 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			Annotations:       &runtime.ToolAnnotations{Title: "Delete a book", IdempotentHint: true, DestructiveHint: runtime.BoolPtr(true)},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -203,7 +214,9 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			Annotations:       &runtime.ToolAnnotations{Title: "Fetch a book by id", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -220,11 +233,12 @@ func RegisterLibraryAPIClientWithProvider(s runtime.MCPServer, c library.ClientW
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)

@@ -41,10 +41,13 @@ func NewServer(name, version string, opts ...mcpserver.ServerOption) (*mcpserver
 func (a *adapter) AddTool(tool runtime.Tool, handler runtime.ToolHandler) {
 	validator := runtime.CompileInputValidator(tool.RawInputSchema)
 	mcpTool := mcp.Tool{
-		Name:            tool.Name,
-		Description:     tool.Description,
-		RawInputSchema:  tool.RawInputSchema,
-		RawOutputSchema: tool.RawOutputSchema,
+		Name:        tool.Name,
+		Description: tool.Description,
+		// See runtime.InputValidator.AdvertisedSchema: unusable schemas are
+		// published as {"type":"object"} (keeping tools/list serialisable)
+		// and every call fails with invalid_input_schema, as with gosdk.
+		RawInputSchema:  validator.AdvertisedSchema(),
+		RawOutputSchema: runtime.AdvertisedOutputSchema(tool.RawOutputSchema),
 	}
 	if ann := tool.Annotations; ann != nil {
 		converted := mcp.ToolAnnotation{
@@ -63,15 +66,18 @@ func (a *adapter) AddTool(tool runtime.Tool, handler runtime.ToolHandler) {
 		mcpTool.Annotations = converted
 	}
 	a.s.AddTool(mcpTool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return callTool(ctx, validator, handler, req.Params.Arguments)
+		// GetRawArguments returns the original JSON bytes for JSON-RPC
+		// requests. Decoding those (rather than the float64-based map
+		// mark3labs builds) keeps large integers exact.
+		return callTool(ctx, validator, handler, req.GetRawArguments())
 	})
 }
 
 func callTool(ctx context.Context, validator *runtime.InputValidator, handler runtime.ToolHandler, rawArguments any) (*mcp.CallToolResult, error) {
-	// mark3labs deserialises Arguments to map[string]any when the wire
-	// shape allows; route through runtime.DecodeArguments so malformed
-	// or exotic inputs (e.g. a raw string accidentally passed) yield the
-	// same IsError result the gosdk adapter produces.
+	// rawArguments is json.RawMessage for JSON-RPC requests and falls back
+	// to the decoded Arguments value (usually map[string]any) for in-process
+	// callers. Route through runtime.DecodeArguments so malformed or exotic
+	// inputs yield the same IsError result the gosdk adapter produces.
 	args, err := runtime.DecodeArguments(rawArguments)
 	if err != nil {
 		toolResult, _ := runtime.HandleError(err)
@@ -87,7 +93,9 @@ func callTool(ctx context.Context, validator *runtime.InputValidator, handler ru
 		return nil, err
 	}
 	if result == nil {
-		return nil, nil
+		// mark3labs turns a nil result into a JSON-RPC internal error; map
+		// it to an empty success, matching the gosdk adapter.
+		result = &runtime.CallToolResult{}
 	}
 	return toMCPResult(result), nil
 }

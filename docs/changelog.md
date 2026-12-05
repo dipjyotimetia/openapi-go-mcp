@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Batch mode follows the input form, not the match count.** A directory, glob or comma-separated `-spec` always runs in batch mode (output under `<out>/<slug>mcp/`, `-package`/`-emit-v3` rejected), even when it matches a single spec, so adding a spec no longer changes the output layout. Name a single file explicitly to keep the single-spec layout.
+- **CLI exit codes:** unknown or malformed flags exit 1 (`exitUsage`) instead of 2; stray positional arguments (e.g. an unquoted shell glob) are rejected with a hint.
+- **`-emit-v3` honours `-force`** and no longer overwrites an existing file without it.
+- **`-openai-compat` closes free-form maps** (`additionalProperties`/`patternProperties`) with `additionalProperties: false` and a "free-form map" description note, as strict mode requires.
+- **readOnly properties are dropped from input schemas** and writeOnly properties from output schemas (including `required`).
+- **Upstream timeouts return 504 `upstream_timeout`** and cancellations 499 `request_canceled`, instead of a generic 502.
+- **Form bodies send arrays as repeated keys** (OpenAPI's `explode: true` default) and reject non-object bodies; a name supplied as both a query and a header parameter is rejected; extra properties never overwrite existing tool properties. New `runtime.SplitExtraProperties`; generated handlers use it instead of mutating arguments.
+- **304 Not Modified is a successful result**, not an error.
+- **Structured content matches the advertised output schema:** a 2xx status the output schema doesn't describe, malformed JSON, and text/SSE bodies under a JSON-declared response are surfaced as text only (new `runtime.NewToolResultFromHTTPFor`).
+- **CI:** `go mod tidy` check, Windows/macOS unit tests, drift check catches untracked generated files, e2e tests re-run against regenerated examples, and `make smoke-all` runs on both MCP backends.
+- **Dependencies updated:** `modelcontextprotocol/go-sdk` v1.9.0, `mark3labs/mcp-go` v1.7.0, `oapi-codegen/runtime` v1.9.1, plus indirect `go-openapi/jsonpointer` and `golang.org/x/*` bumps. Proxy scaffold SDK pins follow (go-sdk v1.9.0, mcp-go v1.7.0).
+- **Example clients regenerated with oapi-codegen v2.9.0**; CI's examples drift check now pins v2.9.0.
+- **golangci-lint pinned to v2.15.0** in the Makefile and CI. CI now also tests on Go 1.27.x; the `go 1.26` minimum in `go.mod` is unchanged.
 - **LICENSE is the standard Apache License 2.0 text**, so GitHub's license detector can identify it. The copyright holder and year are unchanged.
 - **README** shows a generated spec-to-tool example and links the project write-up.
 
@@ -19,6 +32,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Security: a spec loaded from a URL can no longer `$ref` local files** or other origins; `$ref` fetches go through the configured HTTP client, size cap and timeout. The input validator also refuses external `$ref`s and no longer leaks the server's working directory in errors.
+- **Proxy-mode numbers no longer use exponent notation** (`10000000`, not `1e+07`) in path/query/header/cookie parameters and form fields.
+- **Integer precision is preserved:** both adapters decode tool arguments as `json.Number`, so IDs above 2^53 reach the upstream intact; `arguments: null` is treated as `{}`.
+- **Generated names match oapi-codegen v2 exactly** for operationIds with `/` or other non-separator characters, non-ASCII letters or a leading digit, for operations without an operationId, and for parameter enum and component type names.
+- **Escaping:** backticks (and CR/BOM) in schema text, parameter names containing quotes or backslashes, and multi-line titles/paths no longer break generated code; path parameters named after Go built-ins or colliding after sanitisation get valid, distinct variable names.
+- **JSON Schema conversion:** `nullable: true` without `type` (or on composed schemas) no longer yields a null-only schema; same-named local and external schemas no longer collide in `$defs`, and `$defs` naming is deterministic; sub-path `$ref`s get safe names and escaped pointers; anonymous recursive schemas no longer overflow the stack; `-openai-compat` no longer corrupts properties named `properties` or rewrites `default`/`enum` values.
+- **OpenAPI 3.1 keywords are carried through** (`const`, `examples`, `prefixItems`, `patternProperties`, `if`/`then`/`else`, `contentEncoding`/`contentMediaType`, boolean schemas); `-openai-compat` lowers `const` to a single-value enum.
+- **Multipart bodies that `$ref` a component keep base64 file handling**, and 3.1 `contentMediaType`/`contentEncoding` file fields are detected.
+- **`application/json; charset=utf-8`** (media types with parameters) is treated as JSON.
+- **`-emit-v3` output is self-contained** (external refs inlined), prunes non-JSON content from `$ref`'d/component responses, callbacks and webhooks, and creates parent directories.
+- **Generated files are written atomically** (temp file + rename), so a failed write never truncates existing output.
+- **Spec discovery:** directory walks and globs skip non-spec YAML/JSON (oapi-codegen configs, `$ref` fragments); a literal `[` in a filename is not treated as a glob; `HTTPS://` URLs are recognised; Windows paths resolve `$ref`s correctly; single-spec mode accepts filenames like `123-api.yaml`.
+- **SIGTERM** is handled alongside SIGINT and cancels in-flight spec loads.
+- **Adapters behave the same** on unusable input schemas (published as `{"type":"object"}`, calls return an IsError result instead of go-sdk panicking) and on handlers returning `(nil, nil)` (empty success).
 - **Path parameter types match the oapi-codegen client** ([#32](https://github.com/dipjyotimetia/openapi-go-mcp/issues/32)). Companion code declared every non-primitive path parameter as `string` (or its primitive), so the call to the typed client failed to compile. Inline enums now use `<Op>Params<Name>` (PathItem-level inline enums stay primitive, as in oapi-codegen), `$ref`'d enum/override components use the component type, arrays use `[]T`, `int8`…`uint64` / `byte` / `binary` formats map to their oapi-codegen types, and `x-go-type` / `x-go-type-import` / `x-go-type-name` are honoured.
 - **Path parameter names no longer shadow generated identifiers.** Parameters named e.g. `resp`, `body`, `json`, `cfg`, or the client package alias are renamed with a trailing `_` instead of producing uncompilable code.
 - **Vendor JSON request bodies compile.** `*+json` bodies (`application/merge-patch+json`, `application/vnd.api+json`, …) now call oapi-codegen's `<Op>With<MediaType>BodyWithResponse` with `<Op><MediaType>RequestBody`; exact `application/json` is preferred when an operation declares both.

@@ -16,7 +16,7 @@ jobs:
     strategy:
       matrix:
         # go.mod declares `go 1.26`; older toolchains can't run the module.
-        go: ["1.26.x"]
+        go: ["1.26.x", "1.27.x"]
     steps:
       - uses: actions/checkout@v7
 
@@ -39,11 +39,40 @@ jobs:
       - name: Download deps
         run: go mod download
 
+      - name: Verify go.mod / go.sum are tidy
+        run: |
+          go mod tidy
+          if ! git diff --exit-code -- go.mod go.sum; then
+            echo "::error::go.mod/go.sum are not tidy; run 'go mod tidy' and commit."
+            exit 1
+          fi
+
       - name: Vet
         run: go vet ./...
 
       - name: Test
         run: go test ./... -race -count=1 -coverprofile=coverage.out
+
+  test-cross-platform:
+    name: Unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+
+      # Path handling (file:// URLs, filepath vs slash-joined import paths,
+      # glob/dir expansion) differs per OS; e2e stdio tests stay Linux-only.
+      - name: Test
+        run: go test ./cmd/... ./pkg/... -count=1
 
   lint:
     name: Lint
@@ -60,7 +89,7 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           # Keep in sync with GOLANGCI_LINT_VERSION in the Makefile.
-          version: v2.14.0
+          version: v2.15.0
           args: --timeout=5m
 
   build:
@@ -97,17 +126,27 @@ jobs:
       # Pin oapi-codegen to the version that produced the checked-in generated
       # code. Bump intentionally when refreshing generated examples.
       - name: Install oapi-codegen
-        run: go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.7.0
+        run: go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0
 
       - name: Regenerate examples
         run: make regen-examples
 
+      # `git status --porcelain` also catches newly created (untracked)
+      # generated files, which `git diff` would miss.
       - name: Verify regen produced no diff
         run: |
-          if ! git diff --exit-code; then
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            git diff
             echo "::error::make regen-examples produced changes; commit them after regenerating locally."
             exit 1
           fi
 
       - name: Build all packages
         run: go build ./...
+
+      - name: Test against regenerated examples
+        run: go test ./tests/... -count=1
+
+      - name: Smoke test both MCP backends over stdio
+        run: make smoke-all

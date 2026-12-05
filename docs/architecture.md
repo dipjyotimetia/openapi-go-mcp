@@ -42,23 +42,29 @@ Both modes share schema conversion, parameter decoding, response wrapping, `x-mc
 The pipeline is conceptually single-spec — `loader.Load → CollectOperations →
 Render → write` — and that pipeline runs unchanged whether the user supplied
 one spec or one hundred. Multi-spec runs are an orchestration layer in front
-of it: `ExpandSpecArg` resolves the `-spec` argument into a list of
-`SpecRef`s, `batch.PlanFor` lifts each into a `(doc, generator.Options)`
-pair, and the CLI loops the single-spec pipeline once per pair.
+of it: `ExpandSpec` resolves the `-spec` argument into a list of
+`SpecRef`s plus a `Multi` flag, `batch.PlanFor` lifts each into a
+`(doc, generator.Options)` pair, and the CLI loops the single-spec pipeline
+once per pair. Batch mode is chosen by `Multi` — the *shape* of `-spec`
+(directory, glob or comma list) — never by how many specs matched, so the
+output layout does not change when a spec is added or removed.
 
 ```
 -spec value (file | URL | glob | directory | comma-list)
        │
        ▼
 ┌──────────────────────────────────────┐
-│ loader.ExpandSpecArg                 │   Resolves -spec into []SpecRef:
+│ loader.ExpandSpec                    │   Resolves -spec into []SpecRef:
 │   isHTTPURL → URL passthrough        │   URL passthrough, filepath.Glob for
-│   hasGlobMeta → filepath.Glob        │   *, ?, []; WalkDir for directories
-│   IsDir → expandDir (recursive)      │   (.yaml/.yml/.json only, dot-files
-│   else → single file                 │   skipped, symlinks not followed).
-└──────────────────────────────────────┘   Sorted + deduplicated.
-       │
-       ▼  []SpecRef
+│   exists on disk → literal path      │   *, ?, [] (only when no file of that
+│   hasGlobMeta → filepath.Glob        │   literal name exists); WalkDir for
+│   IsDir → expandDir (recursive)      │   directories (.yaml/.yml/.json only,
+│   else → single file                 │   dot-files skipped, symlinks not
+└──────────────────────────────────────┘   followed). Walk/glob matches are
+       │                                   sniffed for a top-level openapi /
+       │                                   swagger key. Sorted + deduplicated.
+       │                                   Multi = dir | glob | >1 entry.
+       ▼  []SpecRef, Multi
 ┌──────────────────────────────────────┐
 │ batch.PlanFor (per ref)              │   Single-spec mode: Opts pass through
 │   slug = filename stem [a-z0-9]      │   verbatim. Batch mode derives:
@@ -80,7 +86,7 @@ pair, and the CLI loops the single-spec pipeline once per pair.
 │     execute template    │            │
 │        │                │            │
 │        ▼ ([]byte, []Op) │            │
-│   os.WriteFile(.mcp.go) │            │
+│   atomic write (.mcp.go)│            │
 │   ┌── mode == proxy? ───┘            │
 │   │  WriteScaffold:                  │   Proxy mode also emits the
 │   │    main.go    (chosen SDK)       │   wrapper module so the user gets
@@ -153,13 +159,19 @@ The converter turns kin-openapi `*openapi3.SchemaRef` values into JSON Schema (d
 
 | OpenAPI input | JSON Schema output |
 |---|---|
-| `nullable: true` (3.0) | `type: ["<orig>", "null"]` |
+| `nullable: true` (3.0) with a `type` | `type: ["<orig>", "null"]` (enum/const also admit `null`) |
+| `nullable: true` without a `type`, or on a `oneOf`/`anyOf`/`allOf` schema | `anyOf: [<schema>, {type: "null"}]` |
+| `readOnly` / `writeOnly` properties | dropped from input / output schemas (and from `required`) |
 | missing `type` with `properties` set | inferred as `type: object` |
 | missing `type` with `items` set | inferred as `type: array` |
 | `exclusiveMinimum: true` + `minimum: N` (3.0) | `exclusiveMinimum: N` |
 | `exclusiveMinimum: N` (3.1) | `exclusiveMinimum: N` (passes through) |
-| `example` | `examples: [<example>]` |
+| `example` / `examples` (3.1) | `examples: [<example>, <examples>...]` |
+| `const`, `prefixItems`, `contains`, `patternProperties`, `dependentSchemas`, `dependentRequired`, `propertyNames`, `unevaluated*`, `if`/`then`/`else`, `contentMediaType`, `contentEncoding`, `contentSchema` (3.1) | passed through |
 | Component `$ref` reached either via `Ref` string or by pointer | hoisted into per-tool `$defs`, recursion-safe |
+| Distinct schemas sharing a name (local and external `Error`) | keyed by schema identity: `Error`, `Error_2`, … in deterministic traversal order |
+| `$ref` into a sub-path (`#/components/schemas/Pet/properties/owner`) or a whole file (`node.yaml`) | `$defs` key sanitised to `[A-Za-z0-9._-]` (`Pet_properties_owner`, `node`) |
+| Anonymous recursive schema | hoisted under a synthetic `$defs` name (its title, else `Schema`) |
 | `xml`, `externalDocs`, `discriminator` | dropped (OpenAPI-only) |
 
 Each MCP tool gets its own converter so the emitted `$defs` map is self-contained per tool. The `nameByPtr` lookup (component-name resolution from inlined pointers) is shared across converters within one `CollectOperations` call to avoid O(P · S) rebuild work.
@@ -170,14 +182,16 @@ OpenAI's tool-call API does not support `$ref`, `oneOf`/`anyOf`/`allOf`, or open
 
 - `Convert` always inlines — `$defs` stay empty, references are dereferenced bottom-up.
 - `oneOf`/`anyOf` collapse to the first branch; `allOf` entries are shallow-merged.
-- Every object schema gets `additionalProperties: false`, including the envelope objects (`root`, `path`/`query`/`header` groups) built outside the converter.
+- Every object schema gets `additionalProperties: false`, including the envelope objects (`root`, `path`/`query`/`header` groups) built outside the converter. Free-form maps (`additionalProperties: true` or a schema, `patternProperties`) are closed too, with a note in their `description`; see [design decision 5](design-decisions.md#5-json-schema-with-ref-by-default-openai-compat-as-opt-in).
+- `const` becomes a one-value `enum`; 3.1 applicators strict mode does not support (`prefixItems`, `if`/`then`/`else`, `patternProperties`, …) are dropped.
+- Optional properties are made nullable and listed in `required`; typed schemas gain `"null"`, untyped ones are wrapped in `anyOf: [<schema>, {type: "null"}]`.
 
 ## Loader behaviour
 
 - **Validation**: every loaded spec passes through `openapi3.Validate(ctx)`. Invalid specs fail fast.
-- **External refs**: enabled. The loader uses `LoadFromDataWithPath` so relative `$ref`s in the spec resolve against the spec file's directory.
+- **External refs**: resolved through a custom `ReadFromURIFunc` (`pkg/loader/refs.go`), never kin-openapi's default reader. A spec loaded from a file resolves relative `$ref`s against the spec file's directory (file base URLs are built portably, including Windows drive letters and UNC paths) and may also reference http(s) URLs. A spec loaded from a URL may only follow http(s) refs on the same origin (scheme, host, port); `file:` refs and other origins are refused so a remote spec cannot pull local files into generated code. Every ref fetch uses the loader's HTTP client, size cap and deadline, and honours context cancellation.
 - **Swagger 2.0 conversion**: handled by `kin-openapi/openapi2conv.ToV3`. Body parameters become `requestBody`, response schemas become `responses.content`.
-- **`WriteV3YAMLJSONOnly`**: emits the in-memory v3 representation as YAML for downstream tools that only accept v3 (notably `oapi-codegen`). Non-JSON content types are pruned on a deep clone — the original document is not mutated.
+- **`WriteV3YAMLJSONOnly`**: emits the in-memory v3 representation as YAML for downstream tools that only accept v3 (notably `oapi-codegen`). On a deep clone (the original document is not mutated) it internalizes external `$ref`s into `components` so the output is self-contained, then prunes non-JSON response content types from operations, `components.responses`, callbacks and webhooks. The file is written atomically and parent directories are created.
 
 ## Generated handler shape
 
@@ -300,7 +314,7 @@ The generator dispatches on the operation's request content type. The MCP `body`
 | `text/*` | `BodyText` | `<Op>WithBodyWithResponse(ctx, …, "<spec ct>", body, …)` | `runtime.BuildStringBody(req.Arguments)` | plain string |
 | anything else (e.g. `application/xml`) | `BodyRaw` | `<Op>WithBodyWithResponse(ctx, …, "<spec ct>", body, …)` | `runtime.BuildStringBody(req.Arguments)` | plain string |
 
-When an operation declares more than one content type, the generator picks deterministically in the order above (override with `-prefer-content-type`). Multipart binary fields are rewritten in the input schema from `{type:"string", format:"binary"}` to `{type:"string", contentEncoding:"base64"}`; the runtime helper `BuildMultipartBody` base64-decodes them into file parts. Raw kinds use `BuildBase64BytesBody` / `BuildStringBody`. Proxy mode sets the `Content-Type` header on the outgoing `*http.Request` from the encoder's returned value; companion mode lets oapi-codegen do the same.
+When an operation declares more than one content type, the generator picks deterministically in the order above (override with `-prefer-content-type`). Multipart binary fields (`format: binary`, or OpenAPI 3.1 `contentEncoding: base64` / a non-textual `contentMediaType`) are rewritten in the input schema from `{type:"string", format:"binary"}` to `{type:"string", contentEncoding:"base64"}` — when the body or a property is a `$ref`, a rewritten copy of the definition replaces the reference so the shared `$defs` entry is untouched; the runtime helper `BuildMultipartBody` base64-decodes them into file parts. Raw kinds use `BuildBase64BytesBody` / `BuildStringBody`. Proxy mode sets the `Content-Type` header on the outgoing `*http.Request` from the encoder's returned value; companion mode lets oapi-codegen do the same.
 
 ## Known limitations
 

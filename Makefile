@@ -10,7 +10,7 @@ GEN_FLAGS := -force
 # Keep in sync with the golangci-lint version in .github/workflows/ci.yml.
 # `go run` builds the pinned v2 release, so a v1 binary on PATH can't pick
 # up the v2 config.
-GOLANGCI_LINT_VERSION := v2.14.0
+GOLANGCI_LINT_VERSION := v2.15.0
 
 build:
 	@mkdir -p $(BIN_DIR)

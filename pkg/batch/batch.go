@@ -35,8 +35,10 @@ type SpecPlan struct {
 // PlanFor builds a SpecPlan from a spec ref + the CLI's shared options.
 //
 // When batch is false (single-spec mode), Opts is returned unchanged so the
-// existing golden test continues to pass byte-for-byte. Slug is still set
-// so callers can use it for log prefixes and the like.
+// existing golden test continues to pass byte-for-byte. Slug is set when
+// the filename yields a valid slug (for log prefixes and the like) and left
+// empty otherwise: an unusual filename is never an error in single-spec
+// mode because nothing is derived from it.
 //
 // When batch is true, three Opts fields are derived from the filename:
 //
@@ -60,11 +62,18 @@ func PlanFor(ref loader.SpecRef, baseOpts generator.Options, batch bool) (SpecPl
 	}
 
 	slug, err := Slug(ref.Path)
+	if !batch {
+		// Single-spec mode never uses the slug for a package name or
+		// directory (-package / the spec title decide those), so a
+		// filename such as "123-api.yaml" must not be rejected. The slug
+		// is only informational here; leave it empty when invalid.
+		if err != nil {
+			slug = ""
+		}
+		return SpecPlan{Ref: ref, Slug: slug, Opts: baseOpts}, nil
+	}
 	if err != nil {
 		return SpecPlan{}, fmt.Errorf("derive slug for %q: %w", ref.Path, err)
-	}
-	if !batch {
-		return SpecPlan{Ref: ref, Slug: slug, Opts: baseOpts}, nil
 	}
 
 	pkgName := slug + generator.MCPPackageSuffix

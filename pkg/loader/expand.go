@@ -11,11 +11,14 @@ package loader
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // SpecRef identifies one spec input for the generator. Path is an absolute
@@ -39,66 +42,106 @@ var specExtensions = map[string]struct{}{
 	".json": {},
 }
 
-// ExpandSpecArg resolves a -spec value into one or more SpecRefs.
+// Expansion is the result of ExpandSpec.
+type Expansion struct {
+	// Refs are the matched specs, sorted by Path and deduplicated.
+	Refs []SpecRef
+	// Multi reports whether the -spec value used a form that can match
+	// several specs: a directory, a glob, or a comma-separated list with
+	// more than one entry. It depends only on the shape of the input, not
+	// on how many specs matched, so callers can pick a stable output
+	// layout (the CLI's batch mode) that does not change when a file is
+	// added to or removed from a directory.
+	Multi bool
+}
+
+// ExpandSpecArg resolves a -spec value into one or more SpecRefs. It is
+// ExpandSpec without the Multi flag.
+func ExpandSpecArg(spec string) ([]SpecRef, error) {
+	e, err := ExpandSpec(spec)
+	return e.Refs, err
+}
+
+// ExpandSpec resolves a -spec value into one or more SpecRefs.
 //
 // The value may be a single token or a comma-separated list. Each token is
 // resolved independently:
 //
 //   - An http(s):// URL becomes a single SpecRef with IsURL=true. URLs are
 //     never globbed and never directory-walked.
-//   - A path containing glob metacharacters ('*', '?', '[') is expanded
-//     with filepath.Glob. '**' is NOT supported in v1; use directory mode
-//     for recursive walks.
+//   - A path that exists on disk is used literally, even if its name
+//     contains glob metacharacters (e.g. "api[v2].yaml").
+//   - Otherwise a path containing glob metacharacters ('*', '?', '[') is
+//     expanded with filepath.Glob. '**' is NOT supported in v1; use
+//     directory mode for recursive walks.
 //   - A path that resolves to a directory is walked recursively. Files with
-//     an extension in specExtensions are included; dot-files and dot-
+//     an extension in specExtensions are considered; dot-files and dot-
 //     directories are skipped, symlinks are not followed.
 //   - Any other path is treated as a single file.
+//
+// Files found by a directory walk or a glob are sniffed: only documents
+// with a top-level "openapi" or "swagger" key are kept, so oapi-codegen
+// configs and shared $ref fragment files living next to the specs are
+// skipped. Files that cannot be read or parsed are kept so the loader
+// reports the problem. An explicitly named file is never sniffed.
 //
 // Tokens are concatenated, sorted by Path, and deduplicated. An empty match
 // (e.g. a glob that resolves to nothing, or an entirely empty directory) is
 // an error that names the offending token so the user can see which input
 // is unproductive.
-func ExpandSpecArg(spec string) ([]SpecRef, error) {
+func ExpandSpec(spec string) (Expansion, error) {
 	if strings.TrimSpace(spec) == "" {
-		return nil, errors.New("empty spec argument")
+		return Expansion{}, errors.New("empty spec argument")
 	}
 	tokens := splitCommaList(spec)
+	if len(tokens) == 0 {
+		return Expansion{}, errors.New("empty spec argument")
+	}
+	multi := len(tokens) > 1
 	var all []SpecRef
 	for _, tok := range tokens {
-		refs, err := expandToken(tok)
+		refs, tokMulti, err := expandToken(tok)
 		if err != nil {
-			return nil, err
+			return Expansion{}, err
 		}
+		multi = multi || tokMulti
 		all = append(all, refs...)
 	}
-	return dedupAndSort(all), nil
+	return Expansion{Refs: dedupAndSort(all), Multi: multi}, nil
 }
 
 // expandToken resolves one comma-separated entry. URL detection happens
 // first so a future user passing an http(s) URL with a query string that
 // happens to contain a '*' is treated as a URL rather than as a glob.
-func expandToken(tok string) ([]SpecRef, error) {
+//
+// The returned bool reports whether the token was a multi-match form
+// (directory or glob).
+func expandToken(tok string) ([]SpecRef, bool, error) {
 	if isHTTPURL(tok) {
-		return []SpecRef{{Path: tok, IsURL: true}}, nil
-	}
-	if hasGlobMeta(tok) {
-		return expandGlob(tok)
+		return []SpecRef{{Path: tok, IsURL: true}}, false, nil
 	}
 	info, err := os.Stat(tok)
+	if err != nil && hasGlobMeta(tok) {
+		// Only treat metacharacters as a pattern when no file of that
+		// literal name exists, so "api[v2].yaml" still loads directly.
+		refs, globErr := expandGlob(tok)
+		return refs, true, globErr
+	}
 	if err != nil {
 		// Don't try to be clever — a missing path is an error, not an
 		// empty match. Empty-match only applies to globs/directories that
 		// existed but produced no spec candidates.
-		return nil, fmt.Errorf("spec %q: %w", tok, err)
+		return nil, false, fmt.Errorf("spec %q: %w", tok, err)
 	}
 	if info.IsDir() {
-		return expandDir(tok)
+		refs, dirErr := expandDir(tok)
+		return refs, true, dirErr
 	}
 	abs, err := absPath(tok)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return []SpecRef{{Path: abs}}, nil
+	return []SpecRef{{Path: abs}}, false, nil
 }
 
 // absPath is the single canonicalisation entry point used by every path
@@ -123,6 +166,7 @@ func expandGlob(pattern string) ([]SpecRef, error) {
 		return nil, fmt.Errorf("spec %q: matched no files", pattern)
 	}
 	out := make([]SpecRef, 0, len(matches))
+	skipped := 0
 	for _, m := range matches {
 		info, statErr := os.Stat(m)
 		if statErr != nil {
@@ -141,17 +185,25 @@ func expandGlob(pattern string) ([]SpecRef, error) {
 			out = append(out, subRefs...)
 			continue
 		}
+		if !looksLikeSpec(m) {
+			skipped++
+			continue
+		}
 		abs, err := absPath(m)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, SpecRef{Path: abs})
 	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("spec %q: matched no OpenAPI/Swagger documents (%d file(s) skipped: no top-level openapi/swagger key)", pattern, skipped)
+	}
 	return out, nil
 }
 
 func expandDir(dir string) ([]SpecRef, error) {
 	var out []SpecRef
+	skipped := 0
 	walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -179,6 +231,10 @@ func expandDir(dir string) ([]SpecRef, error) {
 		if _, ok := specExtensions[ext]; !ok {
 			return nil
 		}
+		if !looksLikeSpec(path) {
+			skipped++
+			return nil
+		}
 		abs, err := absPath(path)
 		if err != nil {
 			return err
@@ -190,9 +246,47 @@ func expandDir(dir string) ([]SpecRef, error) {
 		return nil, fmt.Errorf("walk %q: %w", dir, walkErr)
 	}
 	if len(out) == 0 {
+		if skipped > 0 {
+			return nil, fmt.Errorf("spec %q: matched no OpenAPI/Swagger documents (%d .yaml/.yml/.json file(s) skipped: no top-level openapi/swagger key)", dir, skipped)
+		}
 		return nil, fmt.Errorf("spec %q: matched no .yaml/.yml/.json files", dir)
 	}
 	return out, nil
+}
+
+// looksLikeSpec reports whether the file at path is plausibly an OpenAPI
+// 3.x or Swagger 2.0 document: a YAML/JSON mapping with a top-level
+// "openapi" or "swagger" key. Files that cannot be read, are larger than
+// DefaultMaxSpecSize, or fail to parse return true so the loader surfaces
+// a real error instead of the file being silently dropped.
+func looksLikeSpec(path string) bool {
+	f, err := os.Open(path) // #nosec G304 -- path comes from the user's -spec walk.
+	if err != nil {
+		return true
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, DefaultMaxSpecSize+1))
+	if err != nil || int64(len(raw)) > DefaultMaxSpecSize {
+		return true
+	}
+	var top yaml.Node
+	if err := yaml.Unmarshal(raw, &top); err != nil {
+		return true
+	}
+	if top.Kind != yaml.DocumentNode || len(top.Content) == 0 {
+		return false
+	}
+	m := top.Content[0]
+	if m.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		switch m.Content[i].Value {
+		case "openapi", "swagger":
+			return true
+		}
+	}
+	return false
 }
 
 // splitCommaList splits a comma-separated list, trimming whitespace from

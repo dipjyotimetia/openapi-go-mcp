@@ -78,6 +78,8 @@ The non-obvious choices made by `openapi-go-mcp`, why they exist, and what they 
 - **Many MCP clients accept `$ref`.** Claude, the official MCP go-sdk, and most modern validators all support draft-07. OpenAI-strict is the outlier.
 - **Explicit opt-in matches the contract.** If you ask for a lossy dialect, you get one. If you don't, you don't.
 
+**Free-form maps under `-openai-compat`.** Strict mode requires `additionalProperties: false` on every object, so a map-shaped object (`additionalProperties: true` or a schema, or `patternProperties`) cannot be expressed. The dialect closes the object anyway and appends a "Free-form map" note to its description, rather than leaving it open (the strict API would reject the whole tool) or remapping it to an array of key/value pairs (the generated handler forwards the body to the typed client unchanged, so the wire shape would no longer match). Use the default dialect for tools whose arguments are dictionaries.
+
 **Cost.** OpenAI users need to know the flag exists. Documented in [`usage-patterns.md`](usage-patterns.md#pattern-7--strict-mode-schema-for-openai-tool-calls) and the README CLI section.
 
 ## 6. Request bodies and content-aware responses
@@ -125,7 +127,7 @@ The non-obvious choices made by `openapi-go-mcp`, why they exist, and what they 
 
 **Decision.** A dedicated flag converts Swagger 2.0 → OpenAPI 3 YAML, pruning non-JSON content types on a deep clone.
 
-**Why this exists.** `oapi-codegen` v2.7.0 has a known issue where responses exposed under multiple content types confuse the client generator. `-emit-v3` produces a v3 YAML that has only JSON responses, suitable for `oapi-codegen` consumption. The original document in memory is never mutated — only the emitted file.
+**Why this exists.** `oapi-codegen` v2.7.0 has a known issue where responses exposed under multiple content types confuse the client generator. `-emit-v3` produces a v3 YAML that has only JSON responses, suitable for `oapi-codegen` consumption. External `$ref`s are internalized into `components` so the emitted file still works when written to a different directory than the source spec. The original document in memory is never mutated — only the emitted file. Like the generated Go files, an existing output file is only replaced with `-force`.
 
 **Cost.** A flag that exists to work around a downstream bug is debt. It will likely outlive the upstream fix because users will have wired it into their build pipelines. Documented as a Swagger 2.0 helper to limit its blast radius.
 
@@ -144,7 +146,7 @@ The non-obvious choices made by `openapi-go-mcp`, why they exist, and what they 
 
 ## 11. Auto-derived per-spec config in batch mode, not a config file
 
-**Decision.** When `-spec` matches more than one spec, the generator derives `PackageName`, `OutDir`, and `ClientImport` from each spec's filename stem (the *slug*: `billing-api.yaml → billingapi`). `PackageName=<slug>mcp`, `OutDir=<out>/<slug>mcp`, `ClientImport=<base>/<slug>`. No config file. No CLI map. The user supplies a single base `-client-import` and an `-out` directory; everything else is mechanical.
+**Decision.** When `-spec` is a directory, a glob or a comma-separated list (batch mode), the generator derives `PackageName`, `OutDir`, and `ClientImport` from each spec's filename stem (the *slug*: `billing-api.yaml → billingapi`). `PackageName=<slug>mcp`, `OutDir=<out>/<slug>mcp`, `ClientImport=<base>/<slug>`. No config file. No CLI map. The user supplies a single base `-client-import` and an `-out` directory; everything else is mechanical.
 
 **Alternative considered.** A YAML config file mapping each spec path to its package name and import path (the approach the TypeScript reference generator was originally going to take).
 
@@ -153,11 +155,13 @@ The non-obvious choices made by `openapi-go-mcp`, why they exist, and what they 
 - **Trivially scriptable.** `openapi-go-mcp -spec apis/ -out gen -client-import …` is one command. Adding a config file means another file the user has to maintain and another path the build has to source.
 - **Collisions surface loudly.** Two specs that derive the same slug (`v1/api.yaml`, `v2/api.yaml`) are caught up front by `batch.DetectCollisions` and reported with all source paths. The user fixes the filename, not a config table.
 
-**Cost.** Specs with non-alphanumeric filenames need to be renamed to a `[a-z0-9]` form. `Slug` errors fast when the stem sanitises to empty — no silent degradation.
+**Batch mode follows the input shape, not the match count.** A directory or glob that happens to match one spec still uses the `<out>/<slug>mcp/` layout. Deciding by match count made the layout flip (and `-package` start failing) the moment a second spec was added to a directory. An explicitly named single file or URL is never batch mode.
+
+**Cost.** Specs with non-alphanumeric filenames need to be renamed to a `[a-z0-9]` form in batch mode. `Slug` errors fast when the stem sanitises to empty or starts with a digit — no silent degradation. Single-spec mode derives nothing from the filename, so it accepts any name.
 
 ## 12. Batch-mode failures continue rather than fail-fast
 
-**Decision.** In multi-spec mode, a per-spec load or generate failure is captured and the loop keeps going. All errors are printed at the end; exit code rolls up to `exitGenerate` (`3`).
+**Decision.** In batch mode, a per-spec load or generate failure is captured and the loop keeps going. All errors are printed at the end; exit code rolls up to `exitGenerate` (`3`).
 
 **Alternative considered.** Fail fast on the first failure, matching today's single-spec behaviour.
 

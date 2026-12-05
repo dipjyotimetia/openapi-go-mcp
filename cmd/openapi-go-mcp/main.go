@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"syscall"
 
 	"github.com/dipjyotimetia/openapi-go-mcp/pkg/batch"
 	"github.com/dipjyotimetia/openapi-go-mcp/pkg/generator"
@@ -46,39 +48,62 @@ const (
 )
 
 func main() {
-	os.Exit(run())
+	// SIGINT (Ctrl-C) and SIGTERM (CI cancellation, `docker stop`,
+	// `timeout`) both cancel ctx; in-flight spec loads observe it and the
+	// batch loop stops before the next spec.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-func run() int {
+// run is the testable body of main. It parses args (without the program
+// name), writes normal output to stdout and diagnostics to stderr, and
+// returns the process exit code.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("openapi-go-mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	var (
-		specPath        = flag.String("spec", "", "path, http(s):// URL, glob pattern, or directory of OpenAPI 3.x / Swagger 2.0 specs. Comma-separated entries are allowed for batch generation across multiple folders. (required)")
-		outDir          = flag.String("out", "./mcp", "output directory; in batch mode each spec gets its own subdirectory under this path")
-		pkgName         = flag.String("package", "", "Go package name (defaults to <title>mcp); rejected in batch mode where each spec auto-derives its own package name")
-		clientImport    = flag.String("client-import", "", "Go import path of oapi-codegen output (required for codegen); in batch mode treated as a base path and the per-spec slug is appended")
-		clientType      = flag.String("client-type", "ClientWithResponsesInterface", "client interface name from the oapi-codegen package")
-		namePrefix      = flag.String("name-prefix", "", "static prefix added to every tool name")
-		openAICompat    = flag.Bool("openai-compat", false, "emit OpenAI-tool-compatible JSON Schema")
-		preferCT        = flag.String("prefer-content-type", "", "request content type to pick when an operation declares multiple (overrides the JSON → form → multipart → octet → text → xml priority)")
-		excludeDefault  = flag.Bool("exclude-by-default", false, "invert x-mcp filtering: when set, only operations explicitly opted in with `x-mcp: true` are generated; the default (false) generates every operation unless explicitly opted out with `x-mcp: false`")
-		force           = flag.Bool("force", false, "overwrite the generated *.mcp.go file if it already exists; without this, an existing file is a fatal error")
-		listOnly        = flag.Bool("list", false, "do not generate; list operations from the spec(s) and exit")
-		emitV3          = flag.String("emit-v3", "", "do not generate code; write the spec as OpenAPI 3.x YAML to this path (useful for feeding converted Swagger 2.0 to oapi-codegen). Rejected in batch mode.")
-		warningsAsError = flag.Bool("warnings-as-errors", false, "exit non-zero when any warning-level diagnostic fires")
-		mode            = flag.String("mode", "companion", "emission mode: \"companion\" (default — emit a *.mcp.go that delegates to a user-supplied oapi-codegen client) or \"proxy\" (emit a runnable Go module: *.mcp.go + main.go + go.mod + README, with env-var-driven auth derived from the spec's securitySchemes)")
-		modulePath      = flag.String("module", "", "Go module path written into the scaffold's go.mod; required when -mode=proxy, rejected otherwise. In batch mode treated as a base path; per-spec slug is appended.")
-		sdk             = flag.String("sdk", "gosdk", "MCP SDK adapter the proxy scaffold imports: \"gosdk\" (default, modelcontextprotocol/go-sdk) or \"mark3labs\" (mark3labs/mcp-go). Ignored in companion mode.")
-		runtimeVersion  = flag.String("runtime-version", "", "version of github.com/dipjyotimetia/openapi-go-mcp to pin in a proxy scaffold; normally inferred for released binaries, required for proxy scaffolds from an unversioned development build")
-		showVersion     = flag.Bool("version", false, "print version information and exit")
+		specPath        = fs.String("spec", "", "path, http(s):// URL, glob pattern, or directory of OpenAPI 3.x / Swagger 2.0 specs. Comma-separated entries are allowed. A directory, glob or comma-separated list always selects batch mode (one <slug>mcp/ subdirectory per spec), even when it matches a single spec. (required)")
+		outDir          = fs.String("out", "./mcp", "output directory; in batch mode each spec gets its own subdirectory under this path")
+		pkgName         = fs.String("package", "", "Go package name (defaults to <title>mcp); rejected in batch mode where each spec auto-derives its own package name")
+		clientImport    = fs.String("client-import", "", "Go import path of oapi-codegen output (required for codegen); in batch mode treated as a base path and the per-spec slug is appended")
+		clientType      = fs.String("client-type", "ClientWithResponsesInterface", "client interface name from the oapi-codegen package")
+		namePrefix      = fs.String("name-prefix", "", "static prefix added to every tool name")
+		openAICompat    = fs.Bool("openai-compat", false, "emit OpenAI-tool-compatible JSON Schema")
+		preferCT        = fs.String("prefer-content-type", "", "request content type to pick when an operation declares multiple (overrides the JSON → form → multipart → octet → text → xml priority)")
+		excludeDefault  = fs.Bool("exclude-by-default", false, "invert x-mcp filtering: when set, only operations explicitly opted in with `x-mcp: true` are generated; the default (false) generates every operation unless explicitly opted out with `x-mcp: false`")
+		force           = fs.Bool("force", false, "overwrite existing output files (the generated *.mcp.go, proxy scaffold files, or the -emit-v3 file); without this, an existing file is a fatal error")
+		listOnly        = fs.Bool("list", false, "do not generate; list operations from the spec(s) and exit")
+		emitV3          = fs.String("emit-v3", "", "do not generate code; write the spec as OpenAPI 3.x YAML to this path (useful for feeding converted Swagger 2.0 to oapi-codegen). Rejected in batch mode.")
+		warningsAsError = fs.Bool("warnings-as-errors", false, "exit non-zero when any warning-level diagnostic fires")
+		mode            = fs.String("mode", "companion", "emission mode: \"companion\" (default — emit a *.mcp.go that delegates to a user-supplied oapi-codegen client) or \"proxy\" (emit a runnable Go module: *.mcp.go + main.go + go.mod + README, with env-var-driven auth derived from the spec's securitySchemes)")
+		modulePath      = fs.String("module", "", "Go module path written into the scaffold's go.mod; required when -mode=proxy, rejected otherwise. In batch mode treated as a base path; per-spec slug is appended.")
+		sdk             = fs.String("sdk", "gosdk", "MCP SDK adapter the proxy scaffold imports: \"gosdk\" (default, modelcontextprotocol/go-sdk) or \"mark3labs\" (mark3labs/mcp-go). Ignored in companion mode.")
+		runtimeVersion  = fs.String("runtime-version", "", "version of github.com/dipjyotimetia/openapi-go-mcp to pin in a proxy scaffold; normally inferred for released binaries, required for proxy scaffolds from an unversioned development build")
+		showVersion     = fs.Bool("version", false, "print version information and exit")
 	)
-	flag.Parse()
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		// The flag package has already printed the error and usage.
+		return exitUsage
+	}
+
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: unexpected positional argument(s): %s\n", strings.Join(fs.Args(), " "))
+		_, _ = fmt.Fprintln(stderr, "  -spec takes a single value. Quote glob patterns so the shell does not expand them (-spec 'apis/*.yaml'), or pass several inputs as a comma-separated list (-spec a.yaml,b.yaml). Flags must come before any positional argument.")
+		return exitUsage
+	}
 
 	if *showVersion {
-		fmt.Printf("openapi-go-mcp %s (commit %s, built %s)\n", resolveVersion(), commit, date)
+		_, _ = fmt.Fprintf(stdout, "openapi-go-mcp %s (commit %s, built %s)\n", resolveVersion(), commit, date)
 		return exitOK
 	}
 
 	if *specPath == "" {
-		fmt.Fprintln(os.Stderr, "openapi-go-mcp: the -spec flag is required")
+		_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: the -spec flag is required")
 		return exitUsage
 	}
 
@@ -91,43 +116,47 @@ func run() int {
 	case "proxy":
 		genMode = generator.ModeProxy
 	default:
-		fmt.Fprintf(os.Stderr, "openapi-go-mcp: -mode must be \"companion\" or \"proxy\"; got %q\n", *mode)
+		_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: -mode must be \"companion\" or \"proxy\"; got %q\n", *mode)
 		return exitUsage
 	}
 	if genMode == generator.ModeProxy {
 		if *modulePath == "" {
-			fmt.Fprintln(os.Stderr, "openapi-go-mcp: -module is required when -mode=proxy (the Go import path written into the generated go.mod)")
+			_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: -module is required when -mode=proxy (the Go import path written into the generated go.mod)")
 			return exitUsage
 		}
 		if *sdk != "gosdk" && *sdk != "mark3labs" {
-			fmt.Fprintf(os.Stderr, "openapi-go-mcp: -sdk must be \"gosdk\" or \"mark3labs\"; got %q\n", *sdk)
+			_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: -sdk must be \"gosdk\" or \"mark3labs\"; got %q\n", *sdk)
 			return exitUsage
 		}
 		if *emitV3 != "" {
-			fmt.Fprintln(os.Stderr, "openapi-go-mcp: -emit-v3 cannot be combined with -mode=proxy (proxy emits Go, not YAML)")
+			_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: -emit-v3 cannot be combined with -mode=proxy (proxy emits Go, not YAML)")
 			return exitUsage
 		}
 	} else if *modulePath != "" {
-		fmt.Fprintln(os.Stderr, "openapi-go-mcp: -module is only valid with -mode=proxy")
+		_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: -module is only valid with -mode=proxy")
 		return exitUsage
 	}
 
-	refs, err := loader.ExpandSpecArg(*specPath)
+	expansion, err := loader.ExpandSpec(*specPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "openapi-go-mcp: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: %v\n", err)
 		return exitBadInput
 	}
-	isBatch := len(refs) > 1
+	refs := expansion.Refs
+	// Batch mode follows the shape of -spec (directory, glob or comma
+	// list), not the number of matches, so the output layout stays stable
+	// when specs are added to or removed from a directory.
+	isBatch := expansion.Multi
 
 	// Reject flag combinations that only make sense in single-spec mode.
 	// Done up front so we don't load any specs only to abort.
 	if isBatch {
 		if *pkgName != "" {
-			fmt.Fprintln(os.Stderr, "openapi-go-mcp: -package cannot be combined with multi-spec input (each spec auto-derives its package name from its filename)")
+			_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: -package cannot be combined with directory, glob or comma-separated -spec input (batch mode derives each package name from the spec filename)")
 			return exitUsage
 		}
 		if *emitV3 != "" {
-			fmt.Fprintln(os.Stderr, "openapi-go-mcp: -emit-v3 cannot be combined with multi-spec input (it writes a single file)")
+			_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: -emit-v3 cannot be combined with directory, glob or comma-separated -spec input (it writes a single file)")
 			return exitUsage
 		}
 	}
@@ -164,20 +193,17 @@ func run() int {
 	for _, ref := range refs {
 		plan, planErr := batch.PlanFor(ref, baseOpts, isBatch)
 		if planErr != nil {
-			fmt.Fprintf(os.Stderr, "openapi-go-mcp: %v\n", planErr)
+			_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: %v\n", planErr)
 			return exitBadInput
 		}
 		plans = append(plans, plan)
 	}
 	if isBatch {
 		if collErr := batch.DetectCollisions(plans); collErr != nil {
-			fmt.Fprintf(os.Stderr, "openapi-go-mcp: %v\n", collErr)
+			_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: %v\n", collErr)
 			return exitBadInput
 		}
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 
 	// Pre-flight: companion-mode codegen invocations need -client-import to
 	// dispatch into an oapi-codegen package. Proxy mode does its own HTTP
@@ -185,7 +211,7 @@ func run() int {
 	// all. Gate the check on the actual mode the CLI is in.
 	codegenMode := !*listOnly && *emitV3 == ""
 	if codegenMode && genMode == generator.ModeCompanion && *clientImport == "" {
-		fmt.Fprintln(os.Stderr, "openapi-go-mcp: the -client-import flag is required in companion mode (path to your oapi-codegen output package)")
+		_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: the -client-import flag is required in companion mode (path to your oapi-codegen output package)")
 		return exitUsage
 	}
 
@@ -195,13 +221,17 @@ func run() int {
 	exitCode := exitOK
 	for _, plan := range plans {
 		if ctx.Err() != nil {
-			fmt.Fprintln(os.Stderr, "openapi-go-mcp: interrupted")
+			_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: interrupted")
 			return exitGenerate
 		}
 		prefix := displayPath(plan.Ref.Path, cwd)
 		doc, loadErr := loader.Load(ctx, plan.Ref.Path)
+		if loadErr != nil && ctx.Err() != nil {
+			_, _ = fmt.Fprintln(stderr, "openapi-go-mcp: interrupted")
+			return exitGenerate
+		}
 		if loadErr != nil {
-			fmt.Fprintf(os.Stderr, "openapi-go-mcp [%s]: load: %v\n", prefix, loadErr)
+			_, _ = fmt.Fprintf(stderr, "openapi-go-mcp [%s]: load: %v\n", prefix, loadErr)
 			if !isBatch {
 				return exitBadInput
 			}
@@ -211,16 +241,20 @@ func run() int {
 
 		if *listOnly {
 			if isBatch {
-				_, _ = fmt.Fprintf(os.Stdout, "=== %s ===\n", prefix)
+				_, _ = fmt.Fprintf(stdout, "=== %s ===\n", prefix)
 			}
-			generator.ListOperations(os.Stdout, doc)
+			generator.ListOperations(stdout, doc)
 			continue
 		}
 
 		if *emitV3 != "" {
 			// Reached only in single-spec mode (batch rejects -emit-v3 above).
+			if emitErr := checkOverwrite(*emitV3, *force); emitErr != nil {
+				_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: emit-v3: %v\n", emitErr)
+				return exitGenerate
+			}
 			if emitErr := loader.WriteV3YAMLJSONOnly(doc, *emitV3); emitErr != nil {
-				fmt.Fprintf(os.Stderr, "openapi-go-mcp: emit-v3: %v\n", emitErr)
+				_, _ = fmt.Fprintf(stderr, "openapi-go-mcp: emit-v3: %v\n", emitErr)
 				return exitGenerate
 			}
 			return exitOK
@@ -228,15 +262,15 @@ func run() int {
 
 		diags, genErr := generator.Generate(doc, plan.Opts)
 		if genErr != nil {
-			printDiagnostics(diags, prefix, isBatch)
-			fmt.Fprintf(os.Stderr, "openapi-go-mcp [%s]: generate: %v\n", prefix, genErr)
+			printDiagnostics(stderr, diags, prefix, isBatch)
+			_, _ = fmt.Fprintf(stderr, "openapi-go-mcp [%s]: generate: %v\n", prefix, genErr)
 			if !isBatch {
 				return exitGenerate
 			}
 			exitCode = exitGenerate
 			continue
 		}
-		printDiagnostics(diags, prefix, isBatch)
+		printDiagnostics(stderr, diags, prefix, isBatch)
 		if *warningsAsError && countWarnings(diags) > 0 && exitCode == exitOK {
 			exitCode = exitWarningsError
 		}
@@ -250,7 +284,7 @@ func run() int {
 // trace a diagnostic back to the file that produced it. The generator
 // also writes a free-form line per diagnostic to opts.Warnings (os.Stderr
 // by default); both are kept for backwards compatibility.
-func printDiagnostics(diags []generator.Diagnostic, prefix string, isBatch bool) {
+func printDiagnostics(w io.Writer, diags []generator.Diagnostic, prefix string, isBatch bool) {
 	if len(diags) == 0 {
 		return
 	}
@@ -258,10 +292,26 @@ func printDiagnostics(diags []generator.Diagnostic, prefix string, isBatch bool)
 	if isBatch {
 		header = fmt.Sprintf("openapi-go-mcp [%s]", prefix)
 	}
-	fmt.Fprintf(os.Stderr, "%s: %d diagnostic(s):\n", header, len(diags))
+	_, _ = fmt.Fprintf(w, "%s: %d diagnostic(s):\n", header, len(diags))
 	for _, d := range diags {
-		fmt.Fprintf(os.Stderr, "  [%s] %s %s: %s\n", d.Severity, d.Code, d.Path, d.Message)
+		_, _ = fmt.Fprintf(w, "  [%s] %s %s: %s\n", d.Severity, d.Code, d.Path, d.Message)
 	}
+}
+
+// checkOverwrite applies the same -force contract as the generated *.mcp.go
+// files to a single output path: an existing directory is always an
+// error, an existing file is an error unless force is set.
+func checkOverwrite(path string, force bool) error {
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.IsDir():
+		return fmt.Errorf("output path %s exists and is a directory", path)
+	case err == nil && !force:
+		return fmt.Errorf("output file %s already exists; pass -force to overwrite", path)
+	case err != nil && !os.IsNotExist(err):
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	return nil
 }
 
 func countWarnings(diags []generator.Diagnostic) int {

@@ -88,7 +88,7 @@ func TestRender_CompanionMode_AppliesRuntimeOptions(t *testing.T) {
 		t.Fatalf("Render: %v", err)
 	}
 	for _, want := range []string{
-		"runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)",
+		"ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)",
 		"context.WithTimeout(ctx, cfg.RequestTimeout)",
 	} {
 		if !strings.Contains(string(src), want) {

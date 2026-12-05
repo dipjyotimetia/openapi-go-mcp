@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -155,6 +156,9 @@ func validateSource(source string) (bool, error) {
 	if source == "" {
 		return false, fmt.Errorf("OpenAPI source is empty")
 	}
+	if isLocalPath(source) {
+		return false, nil
+	}
 	u, err := url.Parse(source)
 	if err != nil {
 		return false, fmt.Errorf("parse OpenAPI source %q: %w", source, err)
@@ -172,6 +176,21 @@ func validateSource(source string) (bool, error) {
 		return false, fmt.Errorf("OpenAPI source URL must not contain a fragment")
 	}
 	return true, nil
+}
+
+// isLocalPath reports whether source is an absolute filesystem path that
+// url.Parse would misread as a URL: a Windows drive-letter path
+// (`C:\x\api.yaml` parses with scheme "c") or a UNC path. Drive letters are
+// recognised on every OS so the classification is the same everywhere.
+func isLocalPath(source string) bool {
+	if filepath.IsAbs(source) || filepath.VolumeName(source) != "" {
+		return true
+	}
+	if len(source) >= 3 && source[1] == ':' && (source[2] == '\\' || source[2] == '/') {
+		c := source[0]
+		return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+	}
+	return strings.HasPrefix(source, `\\`)
 }
 
 func loadSource(ctx context.Context, source string, client *http.Client) (*openapi3.T, error) {

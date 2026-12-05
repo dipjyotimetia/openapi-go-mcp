@@ -191,6 +191,136 @@ paths:
 	}
 }
 
+func TestWriteV3YAMLJSONOnly_InternalizesExternalRefs(t *testing.T) {
+	// A spec that splits schemas and responses into sibling files must
+	// produce a self-contained document: the emitted YAML is usually written
+	// to a different directory, where relative refs would no longer resolve.
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "common.yaml"), []byte(`components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name: {type: string}
+        friend: {$ref: '#/components/schemas/Pet'}
+  responses:
+    PetResp:
+      description: a pet
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Pet'}
+        application/xml:
+          schema: {type: string}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specPath := filepath.Join(src, "api.yaml")
+	if err := os.WriteFile(specPath, []byte(`openapi: 3.0.3
+info: {title: Split, version: "1"}
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        '200':
+          $ref: './common.yaml#/components/responses/PetResp'
+    post:
+      operationId: addPet
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: './common.yaml#/components/schemas/Pet'}
+      responses:
+        '204': {description: created}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Load(context.Background(), specPath)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	out := filepath.Join(t.TempDir(), "nested", "dir", "api-v3.yaml")
+	if err := WriteV3YAMLJSONOnly(doc, out); err != nil {
+		t.Fatalf("WriteV3YAMLJSONOnly: %v", err)
+	}
+	body, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "common.yaml") {
+		t.Errorf("emitted spec still references the external file:\n%s", body)
+	}
+	if strings.Contains(string(body), "application/xml") {
+		t.Errorf("non-JSON content in a $ref'd response should have been pruned:\n%s", body)
+	}
+	reloaded, err := Load(context.Background(), out)
+	if err != nil {
+		t.Fatalf("emitted spec does not load from another directory: %v\n%s", err, body)
+	}
+	if countOps(reloaded) != 2 {
+		t.Errorf("expected 2 operations, got %d", countOps(reloaded))
+	}
+
+	// The input document keeps its external refs and non-JSON content.
+	resp := doc.Paths.Find("/pets").Get.Responses.Status(200)
+	if !strings.Contains(resp.Ref, "common.yaml") {
+		t.Errorf("input document was mutated: response ref is now %q", resp.Ref)
+	}
+	if _, ok := resp.Value.Content["application/xml"]; !ok {
+		t.Error("input document was mutated: xml content removed")
+	}
+}
+
+func TestPruneNonJSONContent_ComponentsAndCallbacks(t *testing.T) {
+	const spec = `openapi: 3.0.3
+info: {title: P, version: "1"}
+paths:
+  /subscribe:
+    post:
+      operationId: subscribe
+      responses:
+        '200': {$ref: '#/components/responses/Shared'}
+      callbacks:
+        onEvent:
+          '{$request.body#/url}':
+            post:
+              responses:
+                '200':
+                  description: cb
+                  content:
+                    application/json: {schema: {type: object}}
+                    text/plain: {schema: {type: string}}
+components:
+  responses:
+    Shared:
+      description: shared
+      content:
+        application/json; charset=utf-8: {schema: {type: object}}
+        text/csv: {schema: {type: string}}
+    Unused:
+      description: unused
+      content:
+        application/octet-stream: {schema: {type: string, format: binary}}
+`
+	doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	body, err := marshalV3YAMLJSONOnly(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"text/csv", "text/plain", "application/octet-stream"} {
+		if strings.Contains(string(body), bad) {
+			t.Errorf("%s should have been pruned:\n%s", bad, body)
+		}
+	}
+	if !strings.Contains(string(body), "charset=utf-8") {
+		t.Errorf("JSON content type with parameters should survive:\n%s", body)
+	}
+}
+
 func countOps(doc *openapi3.T) int {
 	n := 0
 	for _, item := range doc.Paths.Map() {

@@ -22,6 +22,8 @@ import (
 	"text/template"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/dipjyotimetia/openapi-go-mcp/internal/fsutil"
 )
 
 // runtimeModulePath is the import path of this generator's runtime
@@ -37,8 +39,8 @@ var mcpSDKDeps = map[string]struct {
 	Module  string
 	Version string
 }{
-	"gosdk":     {Module: "github.com/modelcontextprotocol/go-sdk", Version: "v1.8.0"},
-	"mark3labs": {Module: "github.com/mark3labs/mcp-go", Version: "v1.5.0"},
+	"gosdk":     {Module: "github.com/modelcontextprotocol/go-sdk", Version: "v1.9.0"},
+	"mark3labs": {Module: "github.com/mark3labs/mcp-go", Version: "v1.7.0"},
 }
 
 // ScaffoldOverrides lets callers (mainly tests) tweak fields the generator
@@ -94,7 +96,7 @@ func WriteScaffoldWithOverrides(opts Options, doc *openapi3.T, schemes []Securit
 		return fmt.Errorf("scaffold mkdir %s: %w", opts.OutDir, err)
 	}
 	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(opts.OutDir, f.name), f.content, 0o644); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(opts.OutDir, f.name), f.content, 0o644); err != nil {
 			return fmt.Errorf("scaffold write %s: %w", f.name, err)
 		}
 	}
