@@ -11,6 +11,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -212,6 +213,11 @@ func isASCIILetter(b byte) bool {
 // extra properties. Each extra property is added under "properties" with the
 // type declared on ExtraProperty.Type (defaulting to "string").
 //
+// Conflicts are skipped rather than overwritten: an extra property whose name
+// the schema already declares, a later duplicate within properties, or a
+// reserved argument-group name (see IsReservedArgumentName) leaves the
+// schema's existing definition and "required" list untouched.
+//
 // Schemas that are malformed (not valid JSON, root not an object, or where
 // "properties" / "required" carry unexpected types) are returned unchanged.
 // This keeps tool registration resilient: a bad extra-property declaration
@@ -221,8 +227,12 @@ func AddExtraPropertiesToTool(tool Tool, properties []ExtraProperty) Tool {
 		return tool
 	}
 
+	// UseNumber keeps numeric keywords (maximum, enum values, defaults)
+	// byte-exact through the decode/re-encode round trip.
+	dec := json.NewDecoder(bytes.NewReader(tool.RawInputSchema))
+	dec.UseNumber()
 	var schema map[string]any
-	if err := json.Unmarshal(tool.RawInputSchema, &schema); err != nil {
+	if err := dec.Decode(&schema); err != nil {
 		return tool
 	}
 	if schema == nil {
@@ -249,7 +259,19 @@ func AddExtraPropertiesToTool(tool Tool, properties []ExtraProperty) Tool {
 		return tool
 	}
 
+	inRequired := make(map[string]bool, len(required))
+	for _, r := range required {
+		if name, isString := r.(string); isString {
+			inRequired[name] = true
+		}
+	}
 	for _, p := range properties {
+		// Never shadow what the operation already declares (or an earlier
+		// extra property of the same name), and never claim a reserved
+		// argument group: the first declaration wins, deterministically.
+		if _, exists := props[p.Name]; exists || p.Name == "" || IsReservedArgumentName(p.Name) {
+			continue
+		}
 		t := p.Type
 		switch t {
 		case "string", "number", "integer", "boolean":
@@ -266,8 +288,9 @@ func AddExtraPropertiesToTool(tool Tool, properties []ExtraProperty) Tool {
 			entry["description"] = p.Description
 		}
 		props[p.Name] = entry
-		if p.Required || tool.StrictInputSchema {
+		if (p.Required || tool.StrictInputSchema) && !inRequired[p.Name] {
 			required = append(required, p.Name)
+			inRequired[p.Name] = true
 		}
 	}
 	if len(required) > 0 {
@@ -309,11 +332,34 @@ func ExtractExtraPropertyValue(args map[string]any, name string) (any, bool) {
 	return v, true
 }
 
+// reservedArgumentNames are the top-level argument groups generated input
+// schemas use. Extra properties with these names are ignored so they can
+// never displace (or steal at call time) an operation's real parameters.
+var reservedArgumentNames = map[string]struct{}{
+	"path": {}, "query": {}, "header": {}, "cookie": {}, "body": {},
+}
+
+// IsReservedArgumentName reports whether name is one of the top-level
+// argument groups (path, query, header, cookie, body) that generated tools
+// reserve. Extra properties with such names are ignored.
+func IsReservedArgumentName(name string) bool {
+	_, reserved := reservedArgumentNames[name]
+	return reserved
+}
+
 // ApplyExtraPropertiesToContext removes configured extra properties from args
 // and stores present values on ctx under their ContextKey. Properties without
 // a ContextKey are still removed so they don't leak into generated decoders.
+// Reserved argument-group names are never extracted.
+//
+// args is modified in place. The adapters hand every handler a freshly
+// decoded map, so this never reaches the SDK's request value; callers that
+// need to keep their map intact should use SplitExtraProperties.
 func ApplyExtraPropertiesToContext(ctx context.Context, args map[string]any, properties []ExtraProperty) context.Context {
 	for _, p := range properties {
+		if IsReservedArgumentName(p.Name) {
+			continue
+		}
 		v, ok := ExtractExtraPropertyValue(args, p.Name)
 		if !ok || p.ContextKey == nil {
 			continue
@@ -329,4 +375,15 @@ func ApplyExtraPropertiesToContext(ctx context.Context, args map[string]any, pro
 		ctx = context.WithValue(ctx, p.ContextKey, v)
 	}
 	return ctx
+}
+
+// SplitExtraProperties is the non-mutating form of
+// ApplyExtraPropertiesToContext: it returns the derived context and a shallow
+// copy of args without the extra properties, leaving args itself untouched.
+func SplitExtraProperties(ctx context.Context, args map[string]any, properties []ExtraProperty) (context.Context, map[string]any) {
+	rest := maps.Clone(args)
+	if rest == nil {
+		rest = map[string]any{}
+	}
+	return ApplyExtraPropertiesToContext(ctx, rest, properties), rest
 }
