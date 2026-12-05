@@ -644,6 +644,8 @@ func buildOutputSchema(ref *openapi3.SchemaRef, inputConv *SchemaConverter) (str
 	// self-contained JSON Schema document.
 	conv := NewSchemaConverter(inputConv.OpenAICompat)
 	conv.Adopt(inputConv.NameByPtr())
+	// Output schemas describe responses: writeOnly properties are dropped.
+	conv.usage = usageOutput
 	root := conv.Convert(ref)
 	defs := conv.Defs()
 	if ptr, ok := root["$ref"].(string); ok {
@@ -1120,6 +1122,8 @@ func contentKeys(c openapi3.Content) []string {
 }
 
 func buildInputSchema(op Operation, conv *SchemaConverter) (string, []RequestFilePart, error) {
+	// Input schemas describe requests: readOnly properties are dropped.
+	conv.usage = usageInput
 	root := map[string]any{
 		"type":       "object",
 		"properties": map[string]any{},
@@ -1162,7 +1166,7 @@ func buildInputSchema(op Operation, conv *SchemaConverter) (string, []RequestFil
 	if conv.OpenAICompat {
 		enforceOpenAIStrictObjects(root)
 	}
-	if defs := conv.Defs(); len(defs) > 0 {
+	if defs := reachableDefs(root, conv.Defs()); len(defs) > 0 {
 		root["$defs"] = defs
 	}
 
@@ -1171,6 +1175,38 @@ func buildInputSchema(op Operation, conv *SchemaConverter) (string, []RequestFil
 		return "", nil, fmt.Errorf("marshal input schema: %w", err)
 	}
 	return string(buf), fileFields, nil
+}
+
+// reachableDefs returns the subset of defs that root references, directly or
+// through other definitions. Definitions orphaned by a rewrite (a multipart
+// body whose $ref was replaced by a rewritten copy) are left out.
+func reachableDefs(root map[string]any, defs map[string]any) map[string]any {
+	if len(defs) == 0 {
+		return defs
+	}
+	out := map[string]any{}
+	var visit func(any)
+	visit = func(node any) {
+		schema, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if name, ok := defRefTarget(schema["$ref"]); ok {
+			if def, exists := defs[name]; exists {
+				if _, done := out[name]; !done {
+					out[name] = def
+					visit(def)
+				}
+			}
+		}
+		props, _ := schema["properties"].(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(props)) {
+			visit(props[name])
+		}
+		walkSubschemas(schema, visit)
+	}
+	visit(root)
+	return out
 }
 
 // paramGroupSchema builds the object schema for one parameter location
@@ -1209,78 +1245,105 @@ func paramGroupSchema(fields []ParamField, conv *SchemaConverter) (schema map[st
 // made nullable, which lets a strict caller send null as the absence marker.
 //
 // It runs after the complete input envelope has been assembled so it covers
-// both converted OpenAPI schemas and synthetic path/query/header groups.
+// both converted OpenAPI schemas and synthetic path/query/header groups. The
+// walk descends only through schema-valued keywords, so a property that is
+// literally named "properties" (GeoJSON) or a default/example/enum value that
+// happens to contain such a key is never mistaken for a schema.
 func enforceOpenAIStrictObjects(node any) {
-	switch value := node.(type) {
-	case map[string]any:
-		props, hasProps := value["properties"].(map[string]any)
-		if hasProps {
-			required := requiredPropertyNames(value["required"])
-			names := make([]string, 0, len(props))
-			for name := range props {
-				names = append(names, name)
+	schema, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+	if props, hasProps := schema["properties"].(map[string]any); hasProps {
+		required := requiredPropertyNames(schema["required"])
+		names := append([]string{}, slices.Sorted(maps.Keys(props))...)
+		for _, name := range names {
+			if !required[name] {
+				props[name] = makeSchemaNullable(props[name])
 			}
-			sort.Strings(names)
-			for _, name := range names {
-				if !required[name] {
-					makeSchemaNullable(props[name])
-					required[name] = true
-				}
-			}
-			value["required"] = names
-			value["additionalProperties"] = false
+			enforceOpenAIStrictObjects(props[name])
 		}
-		for _, child := range value {
-			enforceOpenAIStrictObjects(child)
+		schema["required"] = names
+		schema["additionalProperties"] = false
+	}
+	walkSubschemas(schema, enforceOpenAIStrictObjects)
+}
+
+// JSON Schema keywords whose value is a schema, a list of schemas, or a map
+// of names to schemas ("properties" is handled by each walker). Walkers over
+// converted schemas recurse through these only — never through annotation
+// values such as default, examples, enum or const.
+var (
+	schemaValuedKeywords = []string{"items", "additionalProperties", "not", "contains", "propertyNames", "if", "then", "else", "contentSchema", "unevaluatedItems", "unevaluatedProperties"}
+	schemaListKeywords   = []string{"allOf", "anyOf", "oneOf", "prefixItems"}
+	schemaMapKeywords    = []string{"$defs", "patternProperties", "dependentSchemas"}
+)
+
+// walkSubschemas calls visit on every direct subschema of schema reachable
+// through a schema-valued keyword other than "properties", in a stable order.
+func walkSubschemas(schema map[string]any, visit func(any)) {
+	for _, key := range schemaValuedKeywords {
+		if child, ok := schema[key]; ok {
+			visit(child)
 		}
-	case []any:
-		for _, child := range value {
-			enforceOpenAIStrictObjects(child)
+	}
+	for _, key := range schemaListKeywords {
+		list, _ := schema[key].([]any)
+		for _, child := range list {
+			visit(child)
+		}
+	}
+	for _, key := range schemaMapKeywords {
+		children, _ := schema[key].(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(children)) {
+			visit(children[name])
 		}
 	}
 }
 
 func requiredPropertyNames(raw any) map[string]bool {
 	set := map[string]bool{}
-	names, _ := raw.([]any)
-	for _, name := range names {
-		if s, ok := name.(string); ok {
-			set[s] = true
+	switch names := raw.(type) {
+	case []any:
+		for _, name := range names {
+			if s, ok := name.(string); ok {
+				set[s] = true
+			}
+		}
+	case []string:
+		for _, name := range names {
+			set[name] = true
 		}
 	}
 	return set
 }
 
-func makeSchemaNullable(raw any) {
+// makeSchemaNullable returns raw widened to also accept null, for an
+// optional property that strict mode forces into required. Typed schemas
+// gain "null" in their type list (enum/const admit null too); an untyped
+// schema with constraining keywords is wrapped as anyOf [schema, {type:
+// null}]; an unconstrained schema is returned unchanged because it already
+// accepts null.
+func makeSchemaNullable(raw any) any {
 	schema, ok := raw.(map[string]any)
 	if !ok {
-		return
+		return raw
 	}
-	switch typ := schema["type"].(type) {
-	case string:
-		if typ != "null" {
-			schema["type"] = []any{typ, "null"}
-		}
-	case []any:
-		hasNull := false
-		for _, candidate := range typ {
-			if candidate == "null" {
-				hasNull = true
-				break
+	_, hasType := schema["type"]
+	_, hasEnum := schema["enum"]
+	_, hasConst := schema["const"]
+	if hasType || hasEnum || hasConst {
+		addNullToSchema(schema)
+		return schema
+	}
+	if branches, ok := schema["anyOf"].([]any); ok {
+		for _, branch := range branches {
+			if m, ok := branch.(map[string]any); ok && m["type"] == "null" {
+				return schema
 			}
 		}
-		if !hasNull {
-			schema["type"] = append(typ, "null")
-		}
 	}
-	if enum, ok := schema["enum"].([]any); ok {
-		for _, value := range enum {
-			if value == nil {
-				return
-			}
-		}
-		schema["enum"] = append(enum, nil)
-	}
+	return wrapNullable(schema)
 }
 
 // mergeParamMetadata copies Parameter-object-level description / example /
