@@ -39,11 +39,40 @@ jobs:
       - name: Download deps
         run: go mod download
 
+      - name: Verify go.mod / go.sum are tidy
+        run: |
+          go mod tidy
+          if ! git diff --exit-code -- go.mod go.sum; then
+            echo "::error::go.mod/go.sum are not tidy; run 'go mod tidy' and commit."
+            exit 1
+          fi
+
       - name: Vet
         run: go vet ./...
 
       - name: Test
         run: go test ./... -race -count=1 -coverprofile=coverage.out
+
+  test-cross-platform:
+    name: Unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+
+      # Path handling (file:// URLs, filepath vs slash-joined import paths,
+      # glob/dir expansion) differs per OS; e2e stdio tests stay Linux-only.
+      - name: Test
+        run: go test ./cmd/... ./pkg/... -count=1
 
   lint:
     name: Lint
@@ -102,12 +131,22 @@ jobs:
       - name: Regenerate examples
         run: make regen-examples
 
+      # `git status --porcelain` also catches newly created (untracked)
+      # generated files, which `git diff` would miss.
       - name: Verify regen produced no diff
         run: |
-          if ! git diff --exit-code; then
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            git diff
             echo "::error::make regen-examples produced changes; commit them after regenerating locally."
             exit 1
           fi
 
       - name: Build all packages
         run: go build ./...
+
+      - name: Test against regenerated examples
+        run: go test ./tests/... -count=1
+
+      - name: Smoke test both MCP backends over stdio
+        run: make smoke-all
