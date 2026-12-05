@@ -104,6 +104,24 @@ func TestPlanFor_SingleSpecModePassesOptsUnchanged(t *testing.T) {
 	}
 }
 
+func TestPlanFor_SingleModeAcceptsUnsluggableFilename(t *testing.T) {
+	// "-spec 123-api.yaml" used to exit 2 because the slug (unused in
+	// single-spec mode) starts with a digit.
+	for _, p := range []string{"/tmp/123-api.yaml", "/tmp/---.yaml"} {
+		plan, err := PlanFor(loader.SpecRef{Path: p}, generator.Options{OutDir: "/out"}, false)
+		if err != nil {
+			t.Errorf("PlanFor(%q, single): unexpected error %v", p, err)
+			continue
+		}
+		if plan.Slug != "" {
+			t.Errorf("PlanFor(%q, single): slug = %q, want empty", p, plan.Slug)
+		}
+	}
+	if _, err := PlanFor(loader.SpecRef{Path: "/tmp/123-api.yaml"}, generator.Options{OutDir: "/out"}, true); err == nil {
+		t.Error("batch mode must still reject a digit-leading slug")
+	}
+}
+
 func TestPlanFor_BatchModeDerivesAllThreeFields(t *testing.T) {
 	ref := loader.SpecRef{Path: "/tmp/billing-api.yaml"}
 	base := generator.Options{
