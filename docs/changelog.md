@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Dependencies updated:** `modelcontextprotocol/go-sdk` v1.9.0, `mark3labs/mcp-go` v1.7.0, `oapi-codegen/runtime` v1.9.1, plus indirect `go-openapi/jsonpointer` and `golang.org/x/*` bumps. Proxy scaffold SDK pins follow (go-sdk v1.9.0, mcp-go v1.7.0).
+- **Example clients regenerated with oapi-codegen v2.9.0**; CI's examples drift check now pins v2.9.0.
+- **golangci-lint pinned to v2.15.0** in the Makefile and CI. CI now also tests on Go 1.27.x; the `go 1.26` minimum in `go.mod` is unchanged.
 - **LICENSE is the standard Apache License 2.0 text**, so GitHub's license detector can identify it. The copyright holder and year are unchanged.
 - **README** shows a generated spec-to-tool example and links the project write-up.
 
