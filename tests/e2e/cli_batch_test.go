@@ -357,7 +357,7 @@ func TestCLI_Batch_GenerateFailureTrumpsWarning(t *testing.T) {
 }
 
 func TestCLI_Batch_SingleSpecBehavesAsBefore(t *testing.T) {
-	// A single matching spec must NOT enter batch mode — the existing
+	// A single explicitly named spec must NOT enter batch mode — the existing
 	// -package flag still works and output lands directly in -out (no
 	// per-spec subdir). This is the byte-for-byte backwards-compat guard
 	// the broader golden test also enforces.
@@ -379,6 +379,42 @@ func TestCLI_Batch_SingleSpecBehavesAsBefore(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(outDir); len(entries) != 1 {
 		t.Errorf("single-spec mode should produce one entry under -out; got %d", len(entries))
+	}
+}
+
+func TestCLI_Batch_SingleMatchGlobUsesBatchLayout(t *testing.T) {
+	// Batch mode is decided by the shape of -spec, not by the match
+	// count: a glob that matches one spec still writes <out>/<slug>mcp/,
+	// so adding a second spec later does not move existing output.
+	specDir := t.TempDir()
+	outDir := t.TempDir()
+	mustWriteSpec(t, filepath.Join(specDir, "solo.yaml"), minimalSpec("soloOp"))
+	_, stderr, err := runCLI(t,
+		"-spec", filepath.Join(specDir, "*.yaml"),
+		"-out", outDir,
+		"-client-import", "example.com/g",
+	)
+	if err != nil {
+		t.Fatalf("CLI failed: %v\nstderr=%s", err, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "solomcp", "solomcp.mcp.go")); err != nil {
+		t.Errorf("single-match glob should use the batch layout: %v", err)
+	}
+}
+
+func TestCLI_FlagAndArgumentErrorsExitUsage(t *testing.T) {
+	cases := [][]string{
+		{"-no-such-flag"},
+		{"-spec", "testdata/petstore-v3.yaml", "testdata/petstore-v2.json", "-list"},
+	}
+	for _, args := range cases {
+		_, stderr, err := runCLI(t, args...)
+		if got := exitCode(err); got != 1 {
+			t.Errorf("%v: expected exit code 1 (exitUsage), got %d\nstderr=%s", args, got, stderr)
+		}
+	}
+	if _, stderr, err := runCLI(t, "-h"); err != nil {
+		t.Errorf("-h should exit 0, got %v\nstderr=%s", err, stderr)
 	}
 }
 
