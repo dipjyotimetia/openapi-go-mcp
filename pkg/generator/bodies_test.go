@@ -134,7 +134,7 @@ func TestRewriteMultipartBinaryFields_RepeatedBinaryArray(t *testing.T) {
 	root := map[string]any{"properties": map[string]any{
 		"attachments": map[string]any{"type": "array", "items": map[string]any{"type": "string", "format": "binary"}},
 	}}
-	parts := rewriteMultipartBinaryFields(root, nil)
+	root, parts := rewriteMultipartBinaryFields(root, nil, nil)
 	if len(parts) != 1 || parts[0].Path != "/attachments" || !parts[0].Repeated {
 		t.Fatalf("parts = %+v", parts)
 	}

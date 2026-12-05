@@ -1009,104 +1009,201 @@ func bodyInputSchema(op Operation, conv *SchemaConverter) (map[string]any, []Req
 	bodySchema := conv.Convert(op.RequestBody)
 	var fileFields []RequestFilePart
 	if op.RequestBodyKind == BodyMultipart {
-		fileFields = rewriteMultipartBinaryFields(bodySchema, op.requestBodyEncoding)
+		bodySchema, fileFields = rewriteMultipartBinaryFields(bodySchema, op.requestBodyEncoding, conv.Defs())
 	}
 	return bodySchema, fileFields
 }
 
 // rewriteMultipartBinaryFields walks the properties of a converted multipart
-// body schema and rewrites every {type:"string", format:"binary"} leaf into
-// a base64-encoded-string shape suitable for an MCP JSON argument. It returns
-// one RequestFilePart per rewritten field — top-level paths like "/avatar" or
-// nested paths like "/user/avatar". OpenAPI `encoding[name]` metadata
-// populates ContentType for top-level binary properties only; nested leaves
-// fall back to the runtime's default per-part content type because the spec
-// has no equivalent metadata for them.
+// body schema and rewrites every binary string leaf ({type:"string",
+// format:"binary"}, or an OpenAPI 3.1 contentMediaType / contentEncoding:
+// base64 string) into a base64-encoded-string shape suitable for an MCP JSON
+// argument. It returns the (possibly replaced) root and one RequestFilePart
+// per rewritten field — top-level paths like "/avatar" or nested paths like
+// "/user/avatar". OpenAPI `encoding[name]` metadata populates ContentType for
+// top-level binary properties; otherwise a binary contentMediaType is used,
+// and failing both the runtime's default per-part content type applies.
 //
-// Arrays of binary items are deliberately not walked in v1 — sending one
-// multipart part per array element requires a runtime contract this release
-// doesn't ship.
-func rewriteMultipartBinaryFields(root map[string]any, encoding openapi3.Encodings) []RequestFilePart {
+// In the default dialect the body (or a nested property) is often a bare
+// {"$ref": "#/$defs/Upload"}. When the referenced definition contains binary
+// leaves, the reference is replaced by a rewritten deep copy of the
+// definition, so the shared $defs entry (which other parts of the tool's
+// schema may also reference) is never mutated and both dialects describe
+// the same base64 contract the runtime implements.
+//
+// Arrays of binary items produce one Repeated part; binary leaves nested
+// inside arrays of objects or composition branches are not walked.
+func rewriteMultipartBinaryFields(root map[string]any, encoding openapi3.Encodings, defs map[string]any) (map[string]any, []RequestFilePart) {
 	var parts []RequestFilePart
-	walkMultipartProperties(root, "", encoding, &parts)
-	return parts
+	root = inlineBinaryDefRef(root, defs)
+	walkMultipartProperties(root, "", encoding, defs, &parts)
+	return root, parts
 }
 
 // walkMultipartProperties recurses into the `properties` map of node, rewriting
 // binary leaves and appending RequestFileParts. prefix is the JSON-pointer
 // path that locates node within the body object (empty for the root).
-func walkMultipartProperties(node map[string]any, prefix string, encoding openapi3.Encodings, parts *[]RequestFilePart) {
-	propsAny, ok := node["properties"]
-	if !ok {
-		return
-	}
-	props, ok := propsAny.(map[string]any)
+func walkMultipartProperties(node map[string]any, prefix string, encoding openapi3.Encodings, defs map[string]any, parts *[]RequestFilePart) {
+	props, ok := node["properties"].(map[string]any)
 	if !ok || len(props) == 0 {
 		return
 	}
-	names := make([]string, 0, len(props))
-	for name := range props {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(props)) {
 		sub, ok := props[name].(map[string]any)
 		if !ok {
 			continue
 		}
+		sub = inlineBinaryDefRef(sub, defs)
+		props[name] = sub
 		path := prefix + "/" + name
 		if isBinaryStringLeaf(sub) {
-			delete(sub, "format")
-			sub["contentEncoding"] = "base64"
-			if _, has := sub["description"]; !has {
-				sub["description"] = "base64-encoded binary"
-			}
-			part := RequestFilePart{Path: path}
-			// OpenAPI `encoding` keys match only top-level properties of a
-			// multipart body — nested binary leaves have no spec-defined
-			// per-part metadata and fall back to runtime defaults.
-			if prefix == "" {
-				if enc, ok := encoding[name]; ok && enc != nil {
-					part.ContentType = enc.ContentType
-				}
-			}
-			*parts = append(*parts, part)
+			*parts = append(*parts, binaryFilePart(sub, path, prefix == "", false, encoding[name]))
 			continue
 		}
-		if items, ok := sub["items"].(map[string]any); ok && isBinaryStringLeaf(items) {
-			delete(items, "format")
-			items["contentEncoding"] = "base64"
-			if _, has := items["description"]; !has {
-				items["description"] = "base64-encoded binary"
+		if items, ok := sub["items"].(map[string]any); ok {
+			items = inlineBinaryDefRef(items, defs)
+			if isBinaryStringLeaf(items) {
+				sub["items"] = items
+				*parts = append(*parts, binaryFilePart(items, path, prefix == "", true, encoding[name]))
+				continue
 			}
-			part := RequestFilePart{Path: path, Repeated: true}
-			if prefix == "" {
-				if enc, ok := encoding[name]; ok && enc != nil {
-					part.ContentType = enc.ContentType
-				}
-			}
-			*parts = append(*parts, part)
-			continue
 		}
 		// Recurse into nested objects. oneOf branches are not walked.
 		if typeIs(sub, "object") || sub["properties"] != nil {
-			walkMultipartProperties(sub, path, encoding, parts)
+			walkMultipartProperties(sub, path, encoding, defs, parts)
 		}
 	}
 }
 
-// isBinaryStringLeaf reports whether m is a schema leaf of the form
-// {type:"string", format:"binary"}. Other modifiers (description, title, …)
-// are allowed; presence of "properties" disqualifies it (that would be an
+// binaryFilePart rewrites a binary leaf in place into its base64 MCP shape
+// and returns the matching RequestFilePart. OpenAPI `encoding` keys match
+// only top-level properties of a multipart body, so enc is consulted only
+// when topLevel is set; a binary contentMediaType is the fallback.
+func binaryFilePart(leaf map[string]any, path string, topLevel, repeated bool, enc *openapi3.Encoding) RequestFilePart {
+	if f, _ := leaf["format"].(string); f == "binary" {
+		delete(leaf, "format")
+	}
+	leaf["contentEncoding"] = "base64"
+	if _, has := leaf["description"]; !has {
+		leaf["description"] = "base64-encoded binary"
+	}
+	part := RequestFilePart{Path: path, Repeated: repeated}
+	if topLevel && enc != nil && enc.ContentType != "" {
+		part.ContentType = enc.ContentType
+	} else if mt, _ := leaf["contentMediaType"].(string); isBinaryMediaType(mt) {
+		part.ContentType = mt
+	}
+	return part
+}
+
+// inlineBinaryDefRef returns node unchanged unless it is a local $defs
+// reference whose target contains a binary leaf; then it returns a deep copy
+// of the target (with node's sibling keywords applied) that the caller may
+// rewrite without touching the shared definition.
+func inlineBinaryDefRef(node map[string]any, defs map[string]any) map[string]any {
+	name, ok := defRefTarget(node["$ref"])
+	if !ok {
+		return node
+	}
+	target, ok := defs[name].(map[string]any)
+	if !ok || !containsBinaryLeaf(target, defs, map[string]bool{name: true}) {
+		return node
+	}
+	out, _ := deepCopyJSON(target).(map[string]any)
+	for k, v := range node {
+		if k != "$ref" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// containsBinaryLeaf reports whether walkMultipartProperties would find a
+// binary leaf under node, following local $defs references. seen guards
+// against recursive definitions.
+func containsBinaryLeaf(node map[string]any, defs map[string]any, seen map[string]bool) bool {
+	if name, ok := defRefTarget(node["$ref"]); ok {
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+		target, _ := defs[name].(map[string]any)
+		return target != nil && containsBinaryLeaf(target, defs, seen)
+	}
+	if isBinaryStringLeaf(node) {
+		return true
+	}
+	if items, ok := node["items"].(map[string]any); ok && containsBinaryLeaf(items, defs, seen) {
+		return true
+	}
+	props, _ := node["properties"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(props)) {
+		if sub, ok := props[name].(map[string]any); ok && containsBinaryLeaf(sub, defs, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// deepCopyJSON copies the map/slice structure of a converted schema; scalar
+// leaves are shared (they are never mutated).
+func deepCopyJSON(v any) any {
+	switch value := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(value))
+		for k, child := range value {
+			out[k] = deepCopyJSON(child)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, child := range value {
+			out[i] = deepCopyJSON(child)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// isBinaryStringLeaf reports whether m is a schema leaf describing binary
+// content: a string with format "binary" (OpenAPI 3.0), or a string — typed
+// or untyped — carrying OpenAPI 3.1's contentEncoding: base64 or a
+// non-textual contentMediaType. Other modifiers (description, title, …) are
+// allowed; presence of "properties" disqualifies it (that would be an
 // object, not a leaf).
 func isBinaryStringLeaf(m map[string]any) bool {
-	if !typeIs(m, "string") {
-		return false
-	}
-	if f, _ := m["format"].(string); f != "binary" {
-		return false
-	}
 	if _, hasProps := m["properties"]; hasProps {
+		return false
+	}
+	_, typed := m["type"]
+	if typed && !typeIs(m, "string") {
+		return false
+	}
+	encoding, _ := m["contentEncoding"].(string)
+	mediaType, _ := m["contentMediaType"].(string)
+	if strings.EqualFold(encoding, "base64") || isBinaryMediaType(mediaType) {
+		return true
+	}
+	format, _ := m["format"].(string)
+	return typed && format == "binary"
+}
+
+// isBinaryMediaType reports whether a contentMediaType names non-textual
+// content. Text, JSON, XML and form media types describe character data that
+// travels as an ordinary string part.
+func isBinaryMediaType(mt string) bool {
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	if i := strings.IndexByte(mt, ';'); i >= 0 {
+		mt = strings.TrimSpace(mt[:i])
+	}
+	switch {
+	case mt == "":
+		return false
+	case strings.HasPrefix(mt, "text/"),
+		mt == "application/json", strings.HasSuffix(mt, "+json"),
+		mt == "application/xml", strings.HasSuffix(mt, "+xml"),
+		mt == "application/x-www-form-urlencoded":
 		return false
 	}
 	return true

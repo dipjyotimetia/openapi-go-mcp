@@ -439,6 +439,116 @@ func TestOpenAPI31Keywords(t *testing.T) {
 	}
 }
 
+const multipartRefSpec = `openapi: 3.1.0
+info: {title: t, version: "1"}
+paths:
+  /upload:
+    post:
+      operationId: upload
+      requestBody:
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/Upload'}
+      responses:
+        "204": {description: ok}
+  /files:
+    post:
+      operationId: uploadFiles
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                meta: {$ref: '#/components/schemas/Meta'}
+                doc: {$ref: '#/components/schemas/Doc'}
+                pic: {type: string, contentMediaType: image/png}
+                b64: {type: string, contentEncoding: base64}
+                txt: {type: string, contentMediaType: text/plain}
+                many:
+                  type: array
+                  items: {$ref: '#/components/schemas/Blob'}
+      responses:
+        "204": {description: ok}
+components:
+  schemas:
+    Blob: {type: string, format: binary}
+    Meta:
+      type: object
+      properties: {title: {type: string}}
+    Doc:
+      type: object
+      properties:
+        file: {$ref: '#/components/schemas/Blob'}
+        name: {type: string}
+    Upload:
+      type: object
+      properties:
+        file: {type: string, format: binary}
+        note: {type: string}
+`
+
+// Regression: a multipart body that $refs a component lost file handling in
+// the default dialect (bare $ref root, no file parts, format: binary kept).
+func TestMultipart_RefBodiesAndOpenAPI31BinaryFields(t *testing.T) {
+	doc := parseSchemas(t, multipartRefSpec)
+	want := map[string][]RequestFilePart{
+		"upload": {{Path: "/file"}},
+		"uploadFiles": {
+			{Path: "/b64"},
+			{Path: "/doc/file"},
+			{Path: "/many", Repeated: true},
+			{Path: "/pic", ContentType: "image/png"},
+		},
+	}
+	for _, openAI := range []bool{false, true} {
+		ops := collectOps(t, doc, openAI)
+		for name, parts := range want {
+			op := ops[name]
+			if !reflect.DeepEqual(op.RequestFileFields, parts) {
+				t.Errorf("openai=%v %s: parts = %+v, want %+v", openAI, name, op.RequestFileFields, parts)
+			}
+			for _, raw := range []string{op.InputSchemaJSON, op.InputSchemaOpenAIJSON} {
+				if strings.Contains(raw, `"binary"`) {
+					t.Errorf("openai=%v %s: format binary survived:\n%s", openAI, name, raw)
+				}
+				if raw != "" {
+					compileJSONSchema(t, raw)
+				}
+			}
+		}
+		if !openAI {
+			schema := decodeSchema(t, ops["upload"].InputSchemaJSON)
+			if _, leftover := schema["$defs"]; leftover {
+				t.Errorf("orphaned $defs left behind: %v", schema["$defs"])
+			}
+			// Untouched references stay shared.
+			if !strings.Contains(ops["uploadFiles"].InputSchemaJSON, `"$ref": "#/$defs/Meta"`) {
+				t.Errorf("non-binary ref was inlined:\n%s", ops["uploadFiles"].InputSchemaJSON)
+			}
+		}
+	}
+}
+
+func TestRewriteMultipartBinaryFields_DoesNotMutateSharedDefs(t *testing.T) {
+	defs := map[string]any{"Upload": map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"file": map[string]any{"type": "string", "format": "binary"}},
+	}}
+	root := map[string]any{"type": "object", "properties": map[string]any{
+		"a": map[string]any{"$ref": "#/$defs/Upload"},
+		"b": map[string]any{"$ref": "#/$defs/Upload"},
+	}}
+	_, parts := rewriteMultipartBinaryFields(root, nil, defs)
+	if len(parts) != 2 || parts[0].Path != "/a/file" || parts[1].Path != "/b/file" {
+		t.Fatalf("parts = %+v", parts)
+	}
+	file := defs["Upload"].(map[string]any)["properties"].(map[string]any)["file"].(map[string]any)
+	if file["format"] != "binary" || file["contentEncoding"] != nil {
+		t.Errorf("shared definition mutated: %v", file)
+	}
+}
+
 const readWriteOnlySpec = `openapi: 3.0.3
 info: {title: t, version: "1"}
 paths:
