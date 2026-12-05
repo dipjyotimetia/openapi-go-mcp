@@ -43,10 +43,14 @@ func (a *adapter) AddTool(tool runtime.Tool, handler runtime.ToolHandler) {
 	mt := &mcp.Tool{
 		Name:        tool.Name,
 		Description: tool.Description,
-		InputSchema: tool.RawInputSchema,
+		// The advertised schema is the raw one unless it is unusable, in
+		// which case {"type":"object"} stands in: go-sdk panics on a root
+		// without type object, while the validator still turns every call
+		// into an invalid_input_schema IsError result (mark3labs parity).
+		InputSchema: validator.AdvertisedSchema(),
 	}
-	if len(tool.RawOutputSchema) > 0 {
-		mt.OutputSchema = tool.RawOutputSchema
+	if out := runtime.AdvertisedOutputSchema(tool.RawOutputSchema); out != nil {
+		mt.OutputSchema = out
 	}
 	if ann := tool.Annotations; ann != nil {
 		mt.Annotations = &mcp.ToolAnnotations{
@@ -83,7 +87,9 @@ func callTool(ctx context.Context, validator *runtime.InputValidator, handler ru
 		return nil, err
 	}
 	if result == nil {
-		return nil, nil
+		// Same as the mark3labs adapter: a handler that reports neither a
+		// result nor an error produced an empty success.
+		result = &runtime.CallToolResult{}
 	}
 	return toMCPResult(result), nil
 }

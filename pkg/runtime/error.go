@@ -9,6 +9,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,9 +77,33 @@ func HandleError(err error) (*CallToolResult, error) {
 // SanitizeUpstreamError converts a transport failure into a stable MCP error
 // without exposing the request URL. net/http errors often include the full
 // URL, whose query string can contain API keys added by OpenAPI security.
+//
+// Timeouts and cancellations are distinguished so callers can decide whether
+// to retry: context.DeadlineExceeded (including a configured
+// WithRequestTimeout or http.Client.Timeout) maps to 504 "upstream_timeout",
+// context.Canceled maps to 499 "request_canceled", and every other failure to
+// 502 "upstream_request_failed". The messages are fixed strings; the cause
+// (which may contain the URL) is kept only for errors.Is / errors.As.
 func SanitizeUpstreamError(err error) error {
 	if err == nil {
 		return nil
 	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || isTimeout(err):
+		return &ToolError{Status: http.StatusGatewayTimeout, Code: "upstream_timeout", Message: "upstream request timed out", Cause: err}
+	case errors.Is(err, context.Canceled):
+		return &ToolError{Status: StatusClientClosedRequest, Code: "request_canceled", Message: "upstream request canceled", Cause: err}
+	}
 	return &ToolError{Status: http.StatusBadGateway, Code: "upstream_request_failed", Message: "upstream request failed", Cause: err}
+}
+
+// StatusClientClosedRequest is the de-facto (nginx) status for a request the
+// caller abandoned before the upstream answered. net/http has no constant.
+const StatusClientClosedRequest = 499
+
+// isTimeout reports whether err (or anything it wraps) is a net.Error-style
+// timeout, as returned by http.Client.Timeout and dial/read deadlines.
+func isTimeout(err error) bool {
+	var te interface{ Timeout() bool }
+	return errors.As(err, &te) && te.Timeout()
 }
