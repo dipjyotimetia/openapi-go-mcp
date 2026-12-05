@@ -266,6 +266,27 @@ func NewToolResultError(text string) *CallToolResult {
 // Content-Type — useful when the generator knows the spec-declared content
 // type but the upstream server omitted the header.
 func NewToolResultFromHTTP(status int, header http.Header, body []byte, fallbackContentType string) *CallToolResult {
+	return newToolResultFromHTTP(status, header, body, fallbackContentType)
+}
+
+// NewToolResultFromHTTPFor is NewToolResultFromHTTP for tools whose output
+// schema describes only some 2xx responses. outputSchemaStatuses lists the
+// status codes whose payload the advertised output schema describes; a
+// different 2xx response is surfaced as text only, so StructuredContent never
+// contradicts the tool's outputSchema. An empty list behaves exactly like
+// NewToolResultFromHTTP.
+func NewToolResultFromHTTPFor(status int, header http.Header, body []byte, fallbackContentType string, outputSchemaStatuses ...int) *CallToolResult {
+	res := newToolResultFromHTTP(status, header, body, fallbackContentType)
+	if len(outputSchemaStatuses) == 0 || status < 200 || status >= 300 || res.StructuredContent == nil {
+		return res
+	}
+	if !slices.Contains(outputSchemaStatuses, status) {
+		res.StructuredContent = nil
+	}
+	return res
+}
+
+func newToolResultFromHTTP(status int, header http.Header, body []byte, fallbackContentType string) *CallToolResult {
 	ct := ""
 	if header != nil {
 		ct = header.Get("Content-Type")

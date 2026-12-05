@@ -375,7 +375,7 @@ paths:
 	}
 	src := string(got)
 	for _, want := range []string{
-		"runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)",
+		"ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)",
 		"context.WithTimeout(ctx, cfg.RequestTimeout)",
 		"runtime.SubstituteServerVariables(baseURL, cfg.ServerVariables)",
 		"strings.ReplaceAll(pathStr, \"{thingId}\", param.Value)",

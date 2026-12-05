@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -147,6 +148,11 @@ type Operation struct {
 	// only — error results (IsError=true) carry the runtime's
 	// {"status","headers","body"} envelope instead.
 	OutputSchemaJSON string
+	// OutputSchemaStatuses lists the explicit 2xx status codes whose JSON
+	// payload OutputSchemaJSON describes (the picked response plus any other
+	// 2xx sharing the same schema). Empty means every 2xx is covered (a
+	// "default" or "2XX" pick), so the runtime applies no status filter.
+	OutputSchemaStatuses []int
 	// Security lists the OpenAPI security alternatives (OR) and schemes
 	// within each alternative (AND) the proxy must satisfy. It is populated
 	// only in ModeProxy; companion mode leaves it nil.
@@ -398,6 +404,7 @@ func buildOperation(item *openapi3.PathItem, op *openapi3.Operation, method, pat
 			return out, err
 		}
 		out.OutputSchemaJSON = outputSchema
+		out.OutputSchemaStatuses = outputSchemaStatuses(op.Responses, pick)
 	}
 
 	schema, fileFields, err := buildInputSchema(out, conv)
@@ -578,6 +585,48 @@ func pickResponseContent(responses *openapi3.Responses) responsePick {
 		}
 	}
 	return responsePick{Kind: BodyNone, Has2xx: has2xx}
+}
+
+// outputSchemaStatuses returns the sorted explicit 2xx status codes whose
+// JSON response shares the picked schema, i.e. the responses the advertised
+// output schema actually describes. A "default" or range ("2XX") pick covers
+// every 2xx and yields nil, as does any explicit 2XX range response sharing
+// the schema.
+func outputSchemaStatuses(responses *openapi3.Responses, pick responsePick) []int {
+	if pick.Schema == nil || pick.Schema.Value == nil {
+		return nil
+	}
+	code, err := strconv.Atoi(pick.Code)
+	if err != nil || code < 200 || code > 299 {
+		return nil
+	}
+	respMap := responses.Map()
+	codes := make([]string, 0, len(respMap))
+	for c := range respMap {
+		codes = append(codes, c)
+	}
+	sort.Strings(codes)
+	var statuses []int
+	for _, c := range codes {
+		if len(c) != 3 || c[0] != '2' {
+			continue
+		}
+		ref := respMap[c]
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		kind, _, schema := pickRequestContent(ref.Value.Content, "")
+		if kind != BodyJSON || schema == nil || schema.Value != pick.Schema.Value {
+			continue
+		}
+		n, err := strconv.Atoi(c)
+		if err != nil {
+			// "2XX" with the same schema: every 2xx is described.
+			return nil
+		}
+		statuses = append(statuses, n)
+	}
+	return statuses
 }
 
 // responsePick is pickResponseContent's result: the chosen response content

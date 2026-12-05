@@ -111,7 +111,9 @@ func {{.RegisterFunc}}WithProvider(s runtime.MCPServer, c {{.ClientAlias}}.{{.Cl
 	// {{.Method}} {{comment .Path}}
 	` + toolLiteralSrc + `
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -174,11 +176,12 @@ func {{.RegisterFunc}}WithProvider(s runtime.MCPServer, c {{.ClientAlias}}.{{.Cl
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTP{{if .OutputSchemaStatuses}}For{{end}}(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
-				{{quote .ResponseContentType}},
+				{{quote .ResponseContentType}},{{range .OutputSchemaStatuses}}
+				{{.}},{{end}}
 			), nil
 		},
 	)
@@ -288,7 +291,9 @@ func {{.RegisterFunc}}WithProvider(s runtime.MCPServer, provider runtime.LLMProv
 	// {{.Method}} {{comment .Path}}
 	` + toolLiteralSrc + `
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -413,11 +418,12 @@ func {{.RegisterFunc}}WithProvider(s runtime.MCPServer, provider runtime.LLMProv
 			if err != nil {
 				return runtime.HandleError(err)
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTP{{if .OutputSchemaStatuses}}For{{end}}(
 				httpResp.StatusCode,
 				httpResp.Header,
 				respBody,
-				{{quote .ResponseContentType}},
+				{{quote .ResponseContentType}},{{range .OutputSchemaStatuses}}
+				{{.}},{{end}}
 			), nil
 		},
 	)

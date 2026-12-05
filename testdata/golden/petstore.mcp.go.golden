@@ -52,7 +52,9 @@ func RegisterSwaggerPetstoreClientWithProvider(s runtime.MCPServer, c petstore.C
 			Annotations:       &runtime.ToolAnnotations{Title: "Returns all pets", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -69,11 +71,12 @@ func RegisterSwaggerPetstoreClientWithProvider(s runtime.MCPServer, c petstore.C
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -89,7 +92,9 @@ func RegisterSwaggerPetstoreClientWithProvider(s runtime.MCPServer, c petstore.C
 			Annotations:       &runtime.ToolAnnotations{Title: "Creates a new pet"},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -106,11 +111,12 @@ func RegisterSwaggerPetstoreClientWithProvider(s runtime.MCPServer, c petstore.C
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
@@ -125,7 +131,9 @@ func RegisterSwaggerPetstoreClientWithProvider(s runtime.MCPServer, c petstore.C
 			Annotations:       &runtime.ToolAnnotations{Title: "Deletes a pet by ID", IdempotentHint: true, DestructiveHint: runtime.BoolPtr(true)},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -162,7 +170,9 @@ func RegisterSwaggerPetstoreClientWithProvider(s runtime.MCPServer, c petstore.C
 			Annotations:       &runtime.ToolAnnotations{Title: "Returns a pet by ID", ReadOnlyHint: true, IdempotentHint: true},
 		}, cfg),
 		func(ctx context.Context, req *runtime.CallToolRequest) (*runtime.CallToolResult, error) {
-			ctx = runtime.ApplyExtraPropertiesToContext(ctx, req.Arguments, cfg.ExtraProperties)
+			if len(cfg.ExtraProperties) > 0 {
+				ctx, req.Arguments = runtime.SplitExtraProperties(ctx, req.Arguments, cfg.ExtraProperties)
+			}
 			if cfg.RequestTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, cfg.RequestTimeout)
@@ -179,11 +189,12 @@ func RegisterSwaggerPetstoreClientWithProvider(s runtime.MCPServer, c petstore.C
 			if resp == nil {
 				return runtime.NewToolResultError("empty response"), nil
 			}
-			return runtime.NewToolResultFromHTTP(
+			return runtime.NewToolResultFromHTTPFor(
 				resp.StatusCode(),
 				headerOf(resp.HTTPResponse),
 				resp.Body,
 				"application/json",
+				200,
 			), nil
 		},
 	)
