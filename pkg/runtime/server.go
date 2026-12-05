@@ -147,9 +147,12 @@ func NewToolResultText(text string) *CallToolResult {
 // memcpy on every API call. Generated code passes resp.Body which oapi-codegen
 // allocates fresh per request, so this is safe in practice.
 //
-// StructuredContent is set only when the payload is a JSON object: MCP
-// requires structuredContent to be an object, so arrays, scalars and null
-// are surfaced as text only.
+// StructuredContent is set only when the payload is a well-formed JSON
+// document whose root is an object: MCP requires structuredContent to be an
+// object, so arrays, scalars and null are surfaced as text only. Malformed
+// bodies (e.g. an upstream that truncated or mislabelled its response) are
+// also text-only, because a json.RawMessage that is not valid JSON makes the
+// SDK fail to marshal the whole response at the transport level.
 func NewToolResultJSON(jsonBytes []byte) *CallToolResult {
 	res := &CallToolResult{Text: string(jsonBytes)}
 	if isJSONObject(jsonBytes) {
@@ -158,16 +161,15 @@ func NewToolResultJSON(jsonBytes []byte) *CallToolResult {
 	return res
 }
 
-// isJSONObject reports whether b is a JSON document whose root is an object.
-// It inspects only the first non-whitespace byte; malformed JSON is caught
-// later by the MCP SDK's own marshalling.
+// isJSONObject reports whether b is a valid JSON document whose root is an
+// object.
 func isJSONObject(b []byte) bool {
 	for _, c := range b {
 		switch c {
 		case ' ', '\t', '\n', '\r':
 			continue
 		case '{':
-			return true
+			return json.Valid(b)
 		default:
 			return false
 		}
@@ -246,9 +248,17 @@ func NewToolResultError(text string) *CallToolResult {
 //   - 2xx with any other Content-Type: body is surfaced as an embedded blob
 //     resource with an opaque content-addressed URN; Headers/StatusCode are
 //     still populated.
+//   - 2xx text/* and text/event-stream bodies carry a {"contentType","text"}
+//     / {"contentType","events"} StructuredContent envelope, except when
+//     fallbackContentType (the spec-declared response type) is JSON: generated
+//     tools then advertise a JSON output schema that the envelope would not
+//     satisfy, so the payload is surfaced as text only.
 //   - 2xx with an empty body (typical of 204 No Content): success result with
 //     no StructuredContent.
-//   - Non-2xx: IsError=true and StructuredContent is the envelope
+//   - 304 Not Modified: a successful (IsError=false) result with no content
+//     and no StructuredContent; StatusCode and Headers (ETag, Cache-Control,
+//     ...) let the client reuse its cached representation.
+//   - Any other non-2xx: IsError=true and StructuredContent is the envelope
 //     {"status":N,"headers":{...},"body":<best-effort decoded>}. Text mirrors
 //     the body as a string for log-style clients.
 //
@@ -267,7 +277,17 @@ func NewToolResultFromHTTP(status int, header http.Header, body []byte, fallback
 
 	class, mediaType := classifyContentType(ct)
 
+	if status == http.StatusNotModified {
+		// A conditional request hit: not a failure, and by definition there
+		// is no body to decode.
+		return &CallToolResult{StatusCode: status, Headers: headers}
+	}
+
 	if status >= 200 && status < 300 {
+		// A spec-declared JSON response means the tool may advertise a JSON
+		// output schema; a non-JSON envelope must not masquerade as it.
+		declaredClass, _ := classifyContentType(fallbackContentType)
+		structuredEnvelope := declaredClass != ctJSON
 		if len(body) == 0 {
 			return &CallToolResult{StatusCode: status, Headers: headers}
 		}
@@ -280,20 +300,26 @@ func NewToolResultFromHTTP(status int, header http.Header, body []byte, fallback
 		case ctText:
 			// text/* surfaces verbatim — base64 would obscure the content for
 			// the LLM consumer.
-			return &CallToolResult{
-				Text:              string(body),
-				StructuredContent: map[string]any{"contentType": ct, "text": string(body)},
-				StatusCode:        status,
-				Headers:           headers,
+			res := &CallToolResult{Text: string(body), StatusCode: status, Headers: headers}
+			if structuredEnvelope {
+				res.StructuredContent = map[string]any{"contentType": ct, "text": string(body)}
 			}
+			return res
 		case ctEventStream:
 			events := parseSSEEvents(string(body))
-			return &CallToolResult{
-				Text:              fmt.Sprintf("received %d server-sent event(s)", len(events)),
-				StructuredContent: map[string]any{"contentType": "text/event-stream", "events": events},
-				StatusCode:        status,
-				Headers:           headers,
+			envelope := map[string]any{"contentType": "text/event-stream", "events": events}
+			res := &CallToolResult{
+				Text:       fmt.Sprintf("received %d server-sent event(s)", len(events)),
+				StatusCode: status,
+				Headers:    headers,
 			}
+			if structuredEnvelope {
+				res.StructuredContent = envelope
+			} else if buf, err := json.Marshal(envelope); err == nil {
+				// Without structured content the events must survive in text.
+				res.Text = string(buf)
+			}
+			return res
 		case ctImage, ctAudio:
 			kind := MediaImage
 			if class == ctAudio {
