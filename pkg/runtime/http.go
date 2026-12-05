@@ -128,13 +128,36 @@ func DecodeHeaderParams(args map[string]any, out any) error {
 // args["header"] into out. oapi-codegen emits a single <Op>Params struct
 // covering both groups, so generated handlers can use this helper to populate
 // it in one call.
+//
+// oapi-codegen keys both groups by the bare parameter name, so a query and a
+// header parameter that share a name land on the same JSON field. Rather than
+// letting one group silently overwrite the other, supplying a non-null value
+// for the same name in both groups is rejected with an invalid_argument
+// ToolError.
 func DecodeParamsCombined(args map[string]any, out any) error {
 	merged := map[string]any{}
 	if q, ok := args["query"].(map[string]any); ok {
 		maps.Copy(merged, q)
 	}
 	if h, ok := args["header"].(map[string]any); ok {
-		maps.Copy(merged, h)
+		names := make([]string, 0, len(h))
+		for name := range h {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			v := h[name]
+			if existing, dup := merged[name]; dup && existing != nil && v != nil {
+				return &ToolError{
+					Status:  400,
+					Code:    "invalid_argument",
+					Message: fmt.Sprintf("parameter %q is supplied in both query and header; they map to the same field", name),
+				}
+			}
+			if v != nil || merged[name] == nil {
+				merged[name] = v
+			}
+		}
 	}
 	if len(merged) == 0 {
 		return nil
@@ -232,6 +255,9 @@ func BuildMultipartBody(args map[string]any, fileFields []RequestFilePart) (stri
 					Message: fmt.Sprintf("nested file path under %q expects an object, got %T", k, v),
 				}
 			}
+			// Extraction prunes the object in place; work on a copy so the
+			// caller's arguments are left untouched.
+			obj = cloneObjectTree(obj)
 			sort.Strings(nestedPaths)
 			for _, np := range nestedPaths {
 				fp := byPath[np]
@@ -305,6 +331,20 @@ func extractNestedValue(obj map[string]any, path string) (any, bool) {
 		return nil, false
 	}
 	return descendAndPrune(obj, rest)
+}
+
+// cloneObjectTree copies m and every nested map[string]any reachable through
+// object values. Other values (arrays, scalars) are shared: the multipart
+// extraction only deletes map entries.
+func cloneObjectTree(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if child, ok := v.(map[string]any); ok {
+			v = cloneObjectTree(child)
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // descendAndPrune walks remaining path segments (slash-separated, no leading

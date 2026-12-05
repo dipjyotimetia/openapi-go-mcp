@@ -91,20 +91,17 @@ func TestDecodeParamsCombined_MergesQueryAndHeader(t *testing.T) {
 	}
 }
 
-func TestDecodeParamsCombined_HeaderOverridesQueryOnCollision(t *testing.T) {
-	// maps.Copy in DecodeParamsCombined merges query first, then header —
-	// so colliding keys take the header value. This is a contract worth
-	// pinning so refactors don't silently flip the precedence.
+func TestDecodeParamsCombined_CollisionIsRejected(t *testing.T) {
+	// Query and header values for the same name map to one struct field;
+	// silently letting one overwrite the other sent the wrong value
+	// upstream, so the collision is reported instead.
 	args := map[string]any{
 		"query":  map[string]any{"filter": "from-query"},
 		"header": map[string]any{"filter": "from-header"},
 	}
 	var got paramsStruct
-	if err := DecodeParamsCombined(args, &got); err != nil {
-		t.Fatalf("DecodeParamsCombined: %v", err)
-	}
-	if got.Filter != "from-header" {
-		t.Errorf("header should win on key collision; got %q", got.Filter)
+	if err := DecodeParamsCombined(args, &got); err == nil {
+		t.Fatalf("collision accepted; decoded %+v", got)
 	}
 }
 
