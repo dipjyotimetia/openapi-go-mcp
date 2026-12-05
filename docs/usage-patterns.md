@@ -185,7 +185,7 @@ openapi-go-mcp -spec petstore-v3.yaml -out gen/petmcp -package petmcp \
     -client-import github.com/me/myrepo/gen/pet
 ```
 
-`-emit-v3` also prunes non-JSON content types on a deep clone — works around an `oapi-codegen` v2.7.0 bug with responses exposed under multiple content types. See [`examples/swagger2-petstore`](../examples/swagger2-petstore).
+`-emit-v3` also prunes non-JSON response content types on a deep clone — works around an `oapi-codegen` v2.7.0 bug with responses exposed under multiple content types — and internalizes external `$ref`s so the emitted file is self-contained. It refuses to replace an existing file unless `-force` is passed. See [`examples/swagger2-petstore`](../examples/swagger2-petstore).
 
 ## Pattern 10 — Aggregating multiple APIs in one MCP server
 
@@ -274,7 +274,9 @@ fail generation, so a refactor cannot silently rename a public tool.
 A monorepo with one spec per service (or a fan-out integration that touches
 every API at a partner) is the usual driver for this pattern. Point `-spec`
 at a directory, a glob, or a comma-separated list, and the CLI runs the
-single-spec pipeline once per matched file.
+single-spec pipeline once per matched file. Any of those three forms selects
+batch mode, even when it matches only one spec; only a single explicit file
+path or URL uses the single-spec layout.
 
 ```bash
 # Recursive directory: every .yaml/.yml/.json under apis/ becomes a tool set
@@ -284,7 +286,9 @@ openapi-go-mcp \
     -client-import github.com/acme/apis/gen \
     -force
 
-# Glob with stdlib filepath.Glob syntax (no ** in v1; use a directory for recursion)
+# Glob with stdlib filepath.Glob syntax (no ** in v1; use a directory for recursion).
+# Quote the pattern: an unquoted glob is expanded by the shell into extra
+# positional arguments, which the CLI rejects with exit code 1.
 openapi-go-mcp \
     -spec 'apis/*.yaml' \
     -out gen \
@@ -316,17 +320,31 @@ import path.
 
 **Behaviour notes:**
 
+- **Batch mode follows the input shape.** A directory, glob or comma list is
+  always batch mode, so `-spec apis/` with a single spec still writes
+  `gen/<slug>mcp/<slug>mcp.mcp.go`, and adding a second spec later does not
+  move the first one's output. Name the file explicitly
+  (`-spec apis/billing.yaml`) for the single-spec layout and `-package`.
+- **Only OpenAPI/Swagger documents are picked up.** Directory walks and
+  globs keep files with a top-level `openapi` or `swagger` key, so
+  `oapi-codegen` config files and shared `$ref` fragment files that live
+  next to the specs are skipped. Files that fail to parse are still
+  reported as failures. A file named explicitly is never filtered.
+- **Literal filenames win over globs.** A path that exists on disk is used
+  as-is even if it contains `[`, `*` or `?` (for example `api[v2].yaml`).
+
 - **Failures don't stop the run.** If one spec is malformed, the rest still
   generate; every error is reported at end and the process exits with code
   `3` so CI catches it.
 - **Slug collisions abort upfront.** Two specs that derive the same slug
   (e.g. `v1/api.yaml` and `v2/api.yaml`) are reported by path before any
   file is written — rename one to disambiguate.
-- **`-package` and `-emit-v3` are rejected** (`exitUsage`) in batch mode:
+- **`-package` and `-emit-v3` are rejected** (`exitUsage`) in batch mode, even
+  when only one spec matched:
   `-package` would force every output to share a name, and `-emit-v3`
   writes one file.
-- **`-list` is supported.** With multiple matched specs, the output is
-  grouped under `=== <path> ===` headers per spec — handy for grepping a
+- **`-list` is supported.** In batch mode the output is grouped under
+  `=== <path> ===` headers per spec — handy for grepping a
   monorepo before committing the regenerate.
 - **URLs stay single-spec.** A glob over `https://…` would be ambiguous;
   passing one URL in `-spec` works exactly as today.
@@ -405,7 +423,21 @@ openapi-go-mcp \
 Every spec under `apis/` becomes its own independent Go module under
 `gen/<slug>mcp/`, each with its own `go.mod`, its own `main.go`, and an
 import path of `github.com/acme/apis-mcp/<slug>`. Each module builds
-independently. Combine with `x-mcp: false` (Pattern 11) to curate which
+independently. Each module has the same layout as a single-spec proxy
+scaffold (Pattern 13): `main.go` sits at the module root and the generated
+package lives in a subdirectory named after it, so the package directory
+name appears twice in the path:
+
+```
+gen/
+└── billingmcp/                 # module github.com/acme/apis-mcp/billing
+    ├── main.go
+    ├── go.mod
+    ├── README.md
+    └── billingmcp/
+        └── billingmcp.mcp.go   # package billingmcp
+```
+ Combine with `x-mcp: false` (Pattern 11) to curate which
 operations from each spec become tools.
 
 ## Choosing a pattern

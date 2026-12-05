@@ -22,6 +22,8 @@ import (
 	"text/template"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/dipjyotimetia/openapi-go-mcp/internal/fsutil"
 )
 
 // runtimeModulePath is the import path of this generator's runtime
@@ -94,7 +96,7 @@ func WriteScaffoldWithOverrides(opts Options, doc *openapi3.T, schemes []Securit
 		return fmt.Errorf("scaffold mkdir %s: %w", opts.OutDir, err)
 	}
 	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(opts.OutDir, f.name), f.content, 0o644); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(opts.OutDir, f.name), f.content, 0o644); err != nil {
 			return fmt.Errorf("scaffold write %s: %w", f.name, err)
 		}
 	}

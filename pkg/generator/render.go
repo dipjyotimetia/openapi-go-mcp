@@ -23,6 +23,8 @@ import (
 	"text/template"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/dipjyotimetia/openapi-go-mcp/internal/fsutil"
 )
 
 // generate is the worker called by the exported Generate; it does all the
@@ -66,7 +68,7 @@ func generate(doc *openapi3.T, opts Options) ([]Diagnostic, error) {
 	case statErr != nil && !os.IsNotExist(statErr):
 		return diags, fmt.Errorf("stat %s: %w", outPath, statErr)
 	}
-	if err := os.WriteFile(outPath, src, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(outPath, src, 0o644); err != nil {
 		return diags, fmt.Errorf("write %s: %w", outPath, err)
 	}
 

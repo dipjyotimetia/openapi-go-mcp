@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -46,9 +47,18 @@ const DefaultURLLoadTimeout = 30 * time.Second
 //
 // URLs are fetched with the default HTTP client; see LoadFromURL for
 // caller-controlled transport / size limits.
+//
+// External $refs in a file-loaded spec resolve against the spec file's
+// directory. They may point at other local files or at http(s) URLs
+// (fetched with http.DefaultClient, capped at DefaultMaxSpecSize and
+// bounded by DefaultURLLoadTimeout when ctx has no deadline). Cancelling
+// ctx aborts in-flight ref fetches.
 func Load(ctx context.Context, path string) (*openapi3.T, error) {
 	if isHTTPURL(path) {
 		return LoadFromURL(ctx, path)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	// path is the user-supplied OpenAPI spec — reading it is the function's
 	// entire purpose.
@@ -63,12 +73,14 @@ func Load(ctx context.Context, path string) (*openapi3.T, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
+	var location *url.URL
+	if abs, absErr := filepath.Abs(path); absErr == nil {
+		location = fileURL(abs)
+	}
+	refs := newRefReader(ctx, http.DefaultClient, DefaultMaxSpecSize, nil)
+
 	if isSwagger2(raw) {
-		var location *url.URL
-		if base, absErr := filepath.Abs(path); absErr == nil {
-			location = &url.URL{Scheme: "file", Path: base}
-		}
-		doc, err := convertSwagger2(ctx, raw, location)
+		doc, err := convertSwagger2(raw, location, refs)
 		if err != nil {
 			return nil, fmt.Errorf("convert swagger 2.0: %w", err)
 		}
@@ -79,20 +91,16 @@ func Load(ctx context.Context, path string) (*openapi3.T, error) {
 	}
 
 	l := openapi3.NewLoader()
-	l.IsExternalRefsAllowed = true
-	l.Context = ctx
+	refs.install(l)
 
 	var doc *openapi3.T
-	if base, err := filepath.Abs(path); err == nil {
-		doc, err = l.LoadFromDataWithPath(raw, &url.URL{Scheme: "file", Path: base})
-		if err != nil {
-			return nil, fmt.Errorf("parse openapi: %w", err)
-		}
+	if location != nil {
+		doc, err = l.LoadFromDataWithPath(raw, location)
 	} else {
 		doc, err = l.LoadFromData(raw)
-		if err != nil {
-			return nil, fmt.Errorf("parse openapi: %w", err)
-		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("parse openapi: %w", err)
 	}
 	if err := doc.Validate(ctx); err != nil {
 		return nil, fmt.Errorf("validate openapi: %w", err)
@@ -102,10 +110,18 @@ func Load(ctx context.Context, path string) (*openapi3.T, error) {
 
 // IsJSONContentType reports whether ct is a JSON media type — either the
 // canonical "application/json" or any suffix variant such as
-// "application/problem+json". Exported so other packages share a single
-// predicate.
+// "application/problem+json". Media-type parameters ("; charset=utf-8")
+// are ignored and the comparison is case-insensitive. Exported so other
+// packages share a single predicate.
 func IsJSONContentType(ct string) bool {
-	return ct == "application/json" || strings.HasSuffix(ct, "+json")
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		// Fall back to a lenient parse so a malformed parameter list does
+		// not hide an otherwise-JSON media type.
+		mt, _, _ = strings.Cut(ct, ";")
+		mt = strings.ToLower(strings.TrimSpace(mt))
+	}
+	return mt == "application/json" || strings.HasSuffix(mt, "+json")
 }
 
 // URLLoadOption configures LoadFromURL. Defaults are documented on each
@@ -136,16 +152,25 @@ func WithTimeout(d time.Duration) URLLoadOption {
 	return func(cfg *urlLoadConfig) { cfg.timeout = d }
 }
 
+// isHTTPURL reports whether s starts with an http:// or https:// scheme.
+// URL schemes are case-insensitive (RFC 3986 §3.1), so "HTTPS://" counts.
 func isHTTPURL(s string) bool {
-	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+	return hasPrefixFold(s, "http://") || hasPrefixFold(s, "https://")
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 // LoadFromURL fetches an OpenAPI spec from an http(s):// URL, decodes it
 // (auto-detecting Swagger 2.0 vs OpenAPI 3.x), and validates the result.
-// The returned document carries no remembered URL — external $refs in the
-// spec are resolved against the file:// origin kin-openapi defaults to when
-// no base URL is set; specs that rely on URL-relative refs should be saved
-// locally first.
+//
+// External $refs resolve against rawURL. Only http(s) refs on the same
+// origin (scheme, host and port) as rawURL are followed; they are fetched
+// with the same client, size cap and deadline as the spec itself. file:
+// refs and refs to other origins are refused, so a remote spec cannot pull
+// local files or reach arbitrary hosts. Save the spec (and its fragments)
+// locally if it legitimately spans origins.
 func LoadFromURL(ctx context.Context, rawURL string, opts ...URLLoadOption) (*openapi3.T, error) {
 	cfg := urlLoadConfig{
 		maxBodySize: DefaultMaxSpecSize,
@@ -198,8 +223,10 @@ func LoadFromURL(ctx context.Context, rawURL string, opts ...URLLoadOption) (*op
 		return nil, fmt.Errorf("spec body exceeds %d bytes (set WithMaxBodySize to raise)", cfg.maxBodySize)
 	}
 
+	refs := newRefReader(ctx, cfg.client, cfg.maxBodySize, parsed)
+
 	if isSwagger2(raw) {
-		doc, err := convertSwagger2(ctx, raw, parsed)
+		doc, err := convertSwagger2(raw, parsed, refs)
 		if err != nil {
 			return nil, fmt.Errorf("convert swagger 2.0: %w", err)
 		}
@@ -210,8 +237,7 @@ func LoadFromURL(ctx context.Context, rawURL string, opts ...URLLoadOption) (*op
 	}
 
 	l := openapi3.NewLoader()
-	l.IsExternalRefsAllowed = true
-	l.Context = ctx
+	refs.install(l)
 	doc, err := l.LoadFromDataWithPath(raw, parsed)
 	if err != nil {
 		return nil, fmt.Errorf("parse openapi: %w", err)
@@ -220,30 +246,6 @@ func LoadFromURL(ctx context.Context, rawURL string, opts ...URLLoadOption) (*op
 		return nil, fmt.Errorf("validate openapi: %w", err)
 	}
 	return doc, nil
-}
-
-// WriteV3YAMLJSONOnly serialises doc as OpenAPI 3.x YAML, with non-JSON
-// content types pruned from response bodies. Request bodies are preserved
-// verbatim so downstream oapi-codegen can emit the matching Formdata /
-// Multipart / WithBody helpers. The input doc is not modified — pruning
-// happens on an internal clone. Useful for piping a Swagger-2.0-converted
-// spec into tools (like oapi-codegen) that only accept OpenAPI 3 and can
-// mis-handle responses exposed under multiple content types.
-func WriteV3YAMLJSONOnly(doc *openapi3.T, path string) error {
-	if doc == nil {
-		return fmt.Errorf("nil document")
-	}
-	cloned, err := cloneDoc(doc)
-	if err != nil {
-		return fmt.Errorf("clone openapi: %w", err)
-	}
-	pruneNonJSONContent(cloned)
-
-	yamlBytes, err := yaml.Marshal(cloned)
-	if err != nil {
-		return fmt.Errorf("marshal yaml: %w", err)
-	}
-	return os.WriteFile(path, yamlBytes, 0o644)
 }
 
 // isSwagger2 reports whether raw is a Swagger 2.0 document. It decodes only
@@ -267,7 +269,7 @@ func isSwagger2(raw []byte) bool {
 	return false
 }
 
-func convertSwagger2(ctx context.Context, raw []byte, location *url.URL) (*openapi3.T, error) {
+func convertSwagger2(raw []byte, location *url.URL, refs *refReader) (*openapi3.T, error) {
 	jsonBytes, err := yamlOrJSONToJSON(raw)
 	if err != nil {
 		return nil, err
@@ -277,8 +279,7 @@ func convertSwagger2(ctx context.Context, raw []byte, location *url.URL) (*opena
 		return nil, fmt.Errorf("unmarshal swagger 2.0: %w", err)
 	}
 	loader := openapi3.NewLoader()
-	loader.Context = ctx
-	loader.IsExternalRefsAllowed = true
+	refs.install(loader)
 	v3, err := openapi2conv.ToV3WithLoader(&v2, loader, location)
 	if err != nil {
 		return nil, fmt.Errorf("convert v2 → v3: %w", err)
@@ -297,56 +298,6 @@ func yamlOrJSONToJSON(raw []byte) ([]byte, error) {
 		return nil, fmt.Errorf("parse yaml: %w", err)
 	}
 	return json.Marshal(normaliseYAMLMaps(node))
-}
-
-// cloneDoc returns a deep copy of doc by round-tripping through JSON. This
-// is the only stable way to clone *openapi3.T — the struct is graph-shaped
-// with shared *SchemaRef pointers.
-func cloneDoc(doc *openapi3.T) (*openapi3.T, error) {
-	buf, err := doc.MarshalJSON()
-	if err != nil {
-		return nil, err
-	}
-	out := &openapi3.T{}
-	if err := out.UnmarshalJSON(buf); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// pruneNonJSONContent removes every non-JSON content type from response
-// bodies. Request bodies are left intact — the generator now lowers
-// form/multipart/octet/text/raw request bodies into MCP tool arguments and
-// needs the original content map to pick a content type. JSON is recognised
-// by IsJSONContentType.
-func pruneNonJSONContent(doc *openapi3.T) {
-	if doc.Paths == nil {
-		return
-	}
-	for _, item := range doc.Paths.Map() {
-		if item == nil {
-			continue
-		}
-		for _, op := range item.Operations() {
-			if op == nil || op.Responses == nil {
-				continue
-			}
-			for _, respRef := range op.Responses.Map() {
-				if respRef == nil || respRef.Value == nil {
-					continue
-				}
-				keepJSONOnly(respRef.Value.Content)
-			}
-		}
-	}
-}
-
-func keepJSONOnly(c openapi3.Content) {
-	for ct := range c {
-		if !IsJSONContentType(ct) {
-			delete(c, ct)
-		}
-	}
 }
 
 // normaliseYAMLMaps converts map[interface{}]interface{} (legacy YAML) into
