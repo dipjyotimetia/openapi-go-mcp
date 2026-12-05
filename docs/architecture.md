@@ -153,13 +153,19 @@ The converter turns kin-openapi `*openapi3.SchemaRef` values into JSON Schema (d
 
 | OpenAPI input | JSON Schema output |
 |---|---|
-| `nullable: true` (3.0) | `type: ["<orig>", "null"]` |
+| `nullable: true` (3.0) with a `type` | `type: ["<orig>", "null"]` (enum/const also admit `null`) |
+| `nullable: true` without a `type`, or on a `oneOf`/`anyOf`/`allOf` schema | `anyOf: [<schema>, {type: "null"}]` |
+| `readOnly` / `writeOnly` properties | dropped from input / output schemas (and from `required`) |
 | missing `type` with `properties` set | inferred as `type: object` |
 | missing `type` with `items` set | inferred as `type: array` |
 | `exclusiveMinimum: true` + `minimum: N` (3.0) | `exclusiveMinimum: N` |
 | `exclusiveMinimum: N` (3.1) | `exclusiveMinimum: N` (passes through) |
-| `example` | `examples: [<example>]` |
+| `example` / `examples` (3.1) | `examples: [<example>, <examples>...]` |
+| `const`, `prefixItems`, `contains`, `patternProperties`, `dependentSchemas`, `dependentRequired`, `propertyNames`, `unevaluated*`, `if`/`then`/`else`, `contentMediaType`, `contentEncoding`, `contentSchema` (3.1) | passed through |
 | Component `$ref` reached either via `Ref` string or by pointer | hoisted into per-tool `$defs`, recursion-safe |
+| Distinct schemas sharing a name (local and external `Error`) | keyed by schema identity: `Error`, `Error_2`, … in deterministic traversal order |
+| `$ref` into a sub-path (`#/components/schemas/Pet/properties/owner`) or a whole file (`node.yaml`) | `$defs` key sanitised to `[A-Za-z0-9._-]` (`Pet_properties_owner`, `node`) |
+| Anonymous recursive schema | hoisted under a synthetic `$defs` name (its title, else `Schema`) |
 | `xml`, `externalDocs`, `discriminator` | dropped (OpenAPI-only) |
 
 Each MCP tool gets its own converter so the emitted `$defs` map is self-contained per tool. The `nameByPtr` lookup (component-name resolution from inlined pointers) is shared across converters within one `CollectOperations` call to avoid O(P · S) rebuild work.
@@ -170,7 +176,9 @@ OpenAI's tool-call API does not support `$ref`, `oneOf`/`anyOf`/`allOf`, or open
 
 - `Convert` always inlines — `$defs` stay empty, references are dereferenced bottom-up.
 - `oneOf`/`anyOf` collapse to the first branch; `allOf` entries are shallow-merged.
-- Every object schema gets `additionalProperties: false`, including the envelope objects (`root`, `path`/`query`/`header` groups) built outside the converter.
+- Every object schema gets `additionalProperties: false`, including the envelope objects (`root`, `path`/`query`/`header` groups) built outside the converter. Free-form maps (`additionalProperties: true` or a schema, `patternProperties`) are closed too, with a note in their `description`; see [design decision 5](design-decisions.md#5-json-schema-with-ref-by-default-openai-compat-as-opt-in).
+- `const` becomes a one-value `enum`; 3.1 applicators strict mode does not support (`prefixItems`, `if`/`then`/`else`, `patternProperties`, …) are dropped.
+- Optional properties are made nullable and listed in `required`; typed schemas gain `"null"`, untyped ones are wrapped in `anyOf: [<schema>, {type: "null"}]`.
 
 ## Loader behaviour
 
@@ -300,7 +308,7 @@ The generator dispatches on the operation's request content type. The MCP `body`
 | `text/*` | `BodyText` | `<Op>WithBodyWithResponse(ctx, …, "<spec ct>", body, …)` | `runtime.BuildStringBody(req.Arguments)` | plain string |
 | anything else (e.g. `application/xml`) | `BodyRaw` | `<Op>WithBodyWithResponse(ctx, …, "<spec ct>", body, …)` | `runtime.BuildStringBody(req.Arguments)` | plain string |
 
-When an operation declares more than one content type, the generator picks deterministically in the order above (override with `-prefer-content-type`). Multipart binary fields are rewritten in the input schema from `{type:"string", format:"binary"}` to `{type:"string", contentEncoding:"base64"}`; the runtime helper `BuildMultipartBody` base64-decodes them into file parts. Raw kinds use `BuildBase64BytesBody` / `BuildStringBody`. Proxy mode sets the `Content-Type` header on the outgoing `*http.Request` from the encoder's returned value; companion mode lets oapi-codegen do the same.
+When an operation declares more than one content type, the generator picks deterministically in the order above (override with `-prefer-content-type`). Multipart binary fields (`format: binary`, or OpenAPI 3.1 `contentEncoding: base64` / a non-textual `contentMediaType`) are rewritten in the input schema from `{type:"string", format:"binary"}` to `{type:"string", contentEncoding:"base64"}` — when the body or a property is a `$ref`, a rewritten copy of the definition replaces the reference so the shared `$defs` entry is untouched; the runtime helper `BuildMultipartBody` base64-decodes them into file parts. Raw kinds use `BuildBase64BytesBody` / `BuildStringBody`. Proxy mode sets the `Content-Type` header on the outgoing `*http.Request` from the encoder's returned value; companion mode lets oapi-codegen do the same.
 
 ## Known limitations
 
