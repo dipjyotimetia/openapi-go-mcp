@@ -1,0 +1,4 @@
+# Generated code, golden files and spec fixtures are compared byte-for-byte;
+# keep LF line endings on every platform (Windows checkouts would otherwise
+# get CRLF and fail the golden and drift checks).
+* text=auto eol=lf

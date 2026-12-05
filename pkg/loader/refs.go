@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -60,6 +61,26 @@ func (r *refReader) install(l *openapi3.Loader) {
 	l.IsExternalRefsAllowed = true
 	l.Context = r.ctx
 	l.ReadFromURIFunc = openapi3.URIMapCache(r.read)
+	l.JoinFunc = joinRef
+}
+
+// joinRef resolves a relative $ref location against its base document.
+// kin-openapi decides whether a file: ref is absolute with filepath.IsAbs on
+// the URL path, which is false on Windows for "/C:/x/api.yaml"; it would
+// then join an absolute file:///C:/... ref onto the base (turning it into
+// http://host/C:/... for URL-loaded specs, or a nonsense path for local
+// ones). An explicit file: URL with an absolute path is kept as is on every
+// OS so refReader.read sees, and applies its policy to, the real target.
+func joinRef(base, rel *url.URL) *url.URL {
+	if strings.EqualFold(rel.Scheme, "file") && strings.HasPrefix(rel.Path, "/") {
+		return rel
+	}
+	if base == nil {
+		return rel
+	}
+	joined := *base
+	joined.Path = path.Join(path.Dir(base.Path), rel.Path)
+	return &joined
 }
 
 func (r *refReader) read(_ *openapi3.Loader, location *url.URL) ([]byte, error) {

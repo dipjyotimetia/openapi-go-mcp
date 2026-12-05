@@ -12,6 +12,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,5 +236,19 @@ func TestIsJSONContentType(t *testing.T) {
 		if got := IsJSONContentType(ct); got != want {
 			t.Errorf("IsJSONContentType(%q) = %v, want %v", ct, got, want)
 		}
+	}
+}
+
+func TestJoinRef_KeepsAbsoluteFileURLsOnEveryOS(t *testing.T) {
+	base, _ := url.Parse("http://example.com/specs/api.yaml")
+	for _, ref := range []string{"file:///C:/Users/x/secret.yaml", "file:///etc/passwd"} {
+		rel, _ := url.Parse(ref)
+		if got := joinRef(base, rel); got.String() != ref {
+			t.Errorf("joinRef(%q) = %q, want the ref unchanged", ref, got)
+		}
+	}
+	rel, _ := url.Parse("common/schemas.yaml")
+	if got, want := joinRef(base, rel).String(), "http://example.com/specs/common/schemas.yaml"; got != want {
+		t.Errorf("relative join = %q, want %q", got, want)
 	}
 }
